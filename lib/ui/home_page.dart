@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../ble/ev_ble_controller.dart';
@@ -5,6 +7,16 @@ import '../cloud/zeeho_cloud_controller.dart';
 import 'cloud_fallback.dart';
 import 'cloud_page.dart';
 import 'ride_page.dart';
+
+/// Resolves the initial bottom-navigation tab. Defaults to the BLE ride tab;
+/// a QA/diagnostic launch can open the cloud tab directly by setting the
+/// process environment variable `EV_READONLY_START_TAB=cloud` (or `1`), e.g.
+/// `pymobiledevice3 developer dvt launch --env EV_READONLY_START_TAB=cloud`.
+/// This only chooses which tab is shown first; it grants no extra capability.
+int initialHomeTab(Map<String, String> environment) {
+  final raw = environment['EV_READONLY_START_TAB']?.trim().toLowerCase();
+  return (raw == 'cloud' || raw == '1') ? 1 : 0;
+}
 
 /// Root shell with two destinations: foreground BLE riding data and the ZEEHO
 /// cloud snapshot/account area. BLE and cloud controllers have independent
@@ -22,7 +34,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   late final ZeehoCloudController _cloud;
   late final bool _ownsCloud;
-  int _index = 0;
+  late int _index;
   final CloudFallbackGate _fallback = CloudFallbackGate();
 
   EvBleController get ble => widget.ble;
@@ -30,6 +42,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    _index = initialHomeTab(Platform.environment);
     _ownsCloud = widget.cloud == null;
     _cloud = widget.cloud ?? ZeehoCloudController();
     _cloud.start();
