@@ -70,8 +70,9 @@ void main() {
         expect(delegate, contains('import workmanager_apple'));
         expect(
           delegate,
-          contains('WorkmanagerPlugin.registerLaunchHandlers()'),
+          contains('WorkmanagerPlugin.registerPeriodicTask('),
         );
+        expect(delegate, contains(zeehoSigninTaskId));
         expect(
           delegate,
           contains('WorkmanagerPlugin.setPluginRegistrantCallback'),

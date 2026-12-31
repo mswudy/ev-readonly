@@ -8,9 +8,13 @@ import workmanager_apple
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // Re-register BGTaskScheduler launch handlers persisted from previous
-    // sessions before launch finishes (required under the UIScene lifecycle).
-    WorkmanagerPlugin.registerLaunchHandlers()
+    // Register the BGAppRefreshTask launch handler before launch finishes.
+    // workmanager 0.9.x requires this from the AppDelegate; the Dart side
+    // schedules the task with the same identifier inside initBackgroundTasks.
+    WorkmanagerPlugin.registerPeriodicTask(
+      withIdentifier: "io.github.mswudy.evreadonly.zeeho-signin",
+      frequency: NSNumber(value: 6 * 60 * 60)
+    )
     // The background sign-in task runs in a separate headless engine; make
     // plugins such as flutter_secure_storage available in that engine.
     WorkmanagerPlugin.setPluginRegistrantCallback { registry in

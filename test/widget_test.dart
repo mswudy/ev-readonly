@@ -26,4 +26,23 @@ void main() {
     expect(find.text('骑行'), findsOneWidget);
     expect(find.text('极核云端'), findsOneWidget);
   });
+
+  testWidgets('bottom navigation switches to the cloud credential setup', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(EvReadonlyApp(ble: EvBleController()));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('连接极核账号'), findsNothing);
+
+    await tester.tap(find.text('极核云端'));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('连接极核账号'), findsOneWidget);
+    expect(find.text('保存到本机钥匙串'), findsOneWidget);
+  });
 }
