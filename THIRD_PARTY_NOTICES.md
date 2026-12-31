@@ -6,5 +6,7 @@ This project is MIT-licensed. Protocol facts were studied from public reverse en
 - **Cockpit / DataVision** (MIT) — Lingbo AA55 framing and realtime frame facts.
 - **NinebotDash** (GPL-3.0) — protocol facts only (Lingbo FFC0 AT+BOND password flow, Yanyang register subsets); no code copied or derived.
 - **NiuHelper** (no license) — protocol documentation only; no code copied.
+- **ZEEHO App 3.0.6 interface notes** (lswlc33/zeeho-3d-models PR #2, no license) — protocol facts only: request signing formula, header contract, endpoint paths and response field names. No code copied.
+- **Higanoneko/ZEEHO-AutoSign** (no license) and **jixiaotong1999/zeeho-signin** (no license) — protocol facts only: H5/SMART check-in paths, H5 credential extraction approach and idempotency behaviour. No code copied.
 
 Runtime dependency note: `flutter_blue_plus` is distributed under the FlutterBluePlus License: free for personal use, nonprofits and educational institutions; commercial use by for-profit organizations or individuals requires a separate commercial license from its author. This project's MIT license does not replace that license.

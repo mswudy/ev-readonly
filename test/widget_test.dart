@@ -1,10 +1,19 @@
+import 'dart:ui' show Size;
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:evreadonly/ble/ev_ble_controller.dart';
 import 'package:evreadonly/main.dart';
 
 void main() {
-  testWidgets('shows initial EV Readonly BLE setup screen', (tester) async {
+  testWidgets('shows initial EV Readonly BLE setup screen and cloud tab', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     final ble = EvBleController();
     await tester.pumpWidget(EvReadonlyApp(ble: ble));
     await tester.pump(const Duration(milliseconds: 100));
@@ -13,5 +22,8 @@ void main() {
     expect(find.text('连接已选设备'), findsOneWidget);
     expect(find.text('尚未选择保护板'), findsOneWidget);
     expect(find.text('尚未选择控制器'), findsOneWidget);
+    // The bottom navigation exposes the cloud area next to the BLE ride page.
+    expect(find.text('骑行'), findsOneWidget);
+    expect(find.text('极核云端'), findsOneWidget);
   });
 }
