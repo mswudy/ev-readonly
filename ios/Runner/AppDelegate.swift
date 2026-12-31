@@ -29,5 +29,20 @@ import workmanager_apple
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    // QA/diagnostic channel: expose read-only process launch arguments so a
+    // developer launch can pick the initial tab for on-device checks (for
+    // example `-evStartTab cloud`). It only reads ProcessInfo.arguments; it
+    // grants no capability and is never used for credentials or data.
+    let diagnostics = FlutterMethodChannel(
+      name: "evreadonly/diagnostics",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    diagnostics.setMethodCallHandler { call, result in
+      if call.method == "launchArguments" {
+        result(ProcessInfo.processInfo.arguments)
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
   }
 }

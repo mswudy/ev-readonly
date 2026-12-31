@@ -70,7 +70,7 @@
 >
 > 新增的 `vehicle/widgets`、`batteryInfo` 与云端胎压字段映射来自用户提供的 Scriptable v2.1 参考脚本与单元测试；真实账号返回值的差异（例如定位时间格式、胎压是否绑定、部分字段是否下发）仍以手机上实测为准。缺字段显示 `--`，不会用 `batteryLevel` 冒充电量，也不做参考脚本里的“按电压估算 SOC”（那需要用户自报电压曲线参数）。
 
-> 真机验证辅助：默认启动在“骑行”标签。可用开发者通道以环境变量 `EV_READONLY_START_TAB=cloud`（或 `1`）启动，让 App 首次直接显示“极核云端”标签（例如 `pymobiledevice3 developer dvt launch --env EV_READONLY_START_TAB=cloud <bundle id>`）；该变量只影响首屏标签，不改变权限、能力或数据行为。
+> 真机验证辅助：默认启动在“骑行”标签。iOS 的 `ProcessInfo.arguments` 经只读诊断通道 `evreadonly/diagnostics` 暴露给 Dart；用开发者通道传入启动参数 `-evStartTab cloud`（或 `-evStartTab=cloud` / `--ev-start-tab=1`），App 首次就直接显示“极核云端”标签，例如 `pymobiledevice3 developer dvt launch "<bundle id> -evStartTab cloud"`。该参数只影响首屏标签，不改变权限、能力或数据行为（iOS 上 `Platform.environment` 为空，因此不使用环境变量）。
 
 ## 许可证与第三方
 

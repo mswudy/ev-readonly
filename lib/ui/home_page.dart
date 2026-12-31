@@ -1,6 +1,5 @@
-import 'dart:io' show Platform;
-
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
 import '../ble/ev_ble_controller.dart';
 import '../cloud/zeeho_cloud_controller.dart';
@@ -8,14 +7,38 @@ import 'cloud_fallback.dart';
 import 'cloud_page.dart';
 import 'ride_page.dart';
 
-/// Resolves the initial bottom-navigation tab. Defaults to the BLE ride tab;
-/// a QA/diagnostic launch can open the cloud tab directly by setting the
-/// process environment variable `EV_READONLY_START_TAB=cloud` (or `1`), e.g.
-/// `pymobiledevice3 developer dvt launch --env EV_READONLY_START_TAB=cloud`.
+/// Native diagnostics channel (iOS AppDelegate) exposing read-only process
+/// launch arguments. Used only to pick the initial tab for QA launches.
+const MethodChannel diagnosticsChannel = MethodChannel(
+  'evreadonly/diagnostics',
+);
+
+/// Resolves the initial bottom-navigation tab from process launch arguments.
+/// Defaults to the BLE ride tab; a QA/diagnostic launch can open the cloud tab
+/// directly with `-evStartTab cloud` (or `-evStartTab=cloud` /
+/// `--ev-start-tab=1`), e.g.
+/// `pymobiledevice3 developer dvt launch "<bundle id> -evStartTab cloud"`.
 /// This only chooses which tab is shown first; it grants no extra capability.
-int initialHomeTab(Map<String, String> environment) {
-  final raw = environment['EV_READONLY_START_TAB']?.trim().toLowerCase();
-  return (raw == 'cloud' || raw == '1') ? 1 : 0;
+///
+/// Note: iOS ignores host environment variables (Dart's `Platform.environment`
+/// is empty there), so iOS passes the read-only process arguments through
+/// [diagnosticsChannel] instead.
+int initialHomeTabFromArguments(List<String> arguments) {
+  for (var i = 0; i < arguments.length; i++) {
+    final arg = arguments[i].trim();
+    String? value;
+    if (arg == '-evStartTab' || arg == '--ev-start-tab') {
+      if (i + 1 < arguments.length) value = arguments[i + 1];
+    } else if (arg.startsWith('-evStartTab=')) {
+      value = arg.substring('-evStartTab='.length);
+    } else if (arg.startsWith('--ev-start-tab=')) {
+      value = arg.substring('--ev-start-tab='.length);
+    }
+    final normalized = value?.trim().toLowerCase();
+    if (normalized == 'cloud' || normalized == '1') return 1;
+    if (normalized == 'ride' || normalized == '0') return 0;
+  }
+  return 0;
 }
 
 /// Root shell with two destinations: foreground BLE riding data and the ZEEHO
@@ -35,6 +58,7 @@ class _HomePageState extends State<HomePage> {
   late final ZeehoCloudController _cloud;
   late final bool _ownsCloud;
   late int _index;
+  bool _userPickedTab = false;
   final CloudFallbackGate _fallback = CloudFallbackGate();
 
   EvBleController get ble => widget.ble;
@@ -42,11 +66,29 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _index = initialHomeTab(Platform.environment);
+    _index = 0;
     _ownsCloud = widget.cloud == null;
     _cloud = widget.cloud ?? ZeehoCloudController();
     _cloud.start();
     ble.addListener(_onBleChanged);
+    _applyDiagnosticStartTab();
+  }
+
+  /// QA aid: lets a launch argument open the cloud tab first so automated
+  /// on-device checks can inspect it without touch input. Missing channel or
+  /// arguments simply leave the default ride tab in place.
+  Future<void> _applyDiagnosticStartTab() async {
+    try {
+      final arguments = await diagnosticsChannel.invokeListMethod<String>(
+        'launchArguments',
+      );
+      if (!mounted || _userPickedTab || arguments == null) return;
+      final tab = initialHomeTabFromArguments(arguments);
+      if (tab != _index) setState(() => _index = tab);
+    } catch (_) {
+      // No native diagnostics channel (widget tests, non-iOS hosts): keep the
+      // default ride tab.
+    }
   }
 
   bool get _anyLinkActive =>
@@ -70,6 +112,7 @@ class _HomePageState extends State<HomePage> {
 
   void _selectTab(int value) {
     setState(() {
+      _userPickedTab = true;
       _index = value;
       // Leaving for the cloud tab disarms; coming back while data is live
       // re-arms a future drop (see CloudFallbackGate).
