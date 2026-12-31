@@ -53,9 +53,20 @@ void main() {
   });
 
   group('iOS background sign-in wiring', () {
-    test('task id matches Info.plist permitted identifiers', () {
+    test('task id is derived from the installed bundle identifier', () {
       final plist = File('ios/Runner/Info.plist').readAsStringSync();
       expect(zeehoSigninTaskId, 'io.github.mswudy.evreadonly.zeeho-signin');
+      expect(
+        zeehoSigninTaskIdFor('io.github.mswudy.evreadonly'),
+        'io.github.mswudy.evreadonly.zeeho-signin',
+      );
+      // iloader/SideStore add a team suffix to the bundle id and rewrite the
+      // BGTask identifier in Info.plist the same way.
+      expect(
+        zeehoSigninTaskIdFor('io.github.mswudy.evreadonly.SB5J36WU6B'),
+        'io.github.mswudy.evreadonly.SB5J36WU6B.zeeho-signin',
+      );
+      expect(zeehoSigninTaskIdFor(''), zeehoSigninTaskId);
       expect(plist, contains('<key>BGTaskSchedulerPermittedIdentifiers</key>'));
       expect(plist, contains('<string>$zeehoSigninTaskId</string>'));
       expect(plist, contains('<key>UIBackgroundModes</key>'));
@@ -69,7 +80,8 @@ void main() {
             .readAsStringSync();
         expect(delegate, contains('import workmanager_apple'));
         expect(delegate, contains('WorkmanagerPlugin.registerPeriodicTask('));
-        expect(delegate, contains(zeehoSigninTaskId));
+        expect(delegate, contains('Bundle.main.bundleIdentifier'));
+        expect(delegate, contains('.zeeho-signin'));
         expect(
           delegate,
           contains('WorkmanagerPlugin.setPluginRegistrantCallback'),
@@ -87,6 +99,10 @@ void main() {
       expect(source, contains("@pragma('vm:entry-point')"));
       expect(source, contains('void zeehoBackgroundCallbackDispatcher()'));
       expect(source, contains('runBackgroundCheckin()'));
+      expect(source, contains('zeehoSigninTaskIdFor(bundleId)'));
+      final mainSource = File('lib/main.dart').readAsStringSync();
+      expect(mainSource, contains('PackageInfo.fromPlatform()'));
+      expect(mainSource, contains('packageName'));
     });
   });
 }

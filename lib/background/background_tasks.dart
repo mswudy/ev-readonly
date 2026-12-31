@@ -11,6 +11,20 @@ import '../cloud/zeeho_cloud_controller.dart';
 /// `BGTaskSchedulerPermittedIdentifiers` exactly on iOS.
 const String zeehoSigninTaskId = 'io.github.mswudy.evreadonly.zeeho-signin';
 
+/// Suffix appended to the *installed* bundle identifier for the background
+/// task. Sideloading tools (iloader, AltStore/SideStore) append a team suffix
+/// to the bundle id and rewrite the permitted BGTask identifiers to match
+/// (e.g. `io.github.mswudy.evreadonly.SB5J36WU6B.zeeho-signin`). Deriving the
+/// task id from the runtime bundle identifier keeps the Dart registration and
+/// the AppDelegate launch handler in sync with Info.plist on those builds.
+const String zeehoSigninTaskSuffix = '.zeeho-signin';
+
+String zeehoSigninTaskIdFor(String bundleId) {
+  final id = bundleId.trim();
+  if (id.isEmpty) return zeehoSigninTaskId;
+  return '$id$zeehoSigninTaskSuffix';
+}
+
 /// Task name passed to Workmanager. On iOS the handler receives the uniqueName
 /// (the BGTaskScheduler identifier) instead, so the dispatcher does not switch
 /// on this value.
@@ -50,12 +64,13 @@ void zeehoBackgroundCallbackDispatcher() {
 ///
 /// Failures are swallowed: background check-in is optional and must never
 /// block the UI or BLE features.
-Future<void> initBackgroundTasks() async {
+Future<void> initBackgroundTasks({required String bundleId}) async {
   if (kIsWeb || !Platform.isIOS) return;
   try {
+    final taskId = zeehoSigninTaskIdFor(bundleId);
     await Workmanager().initialize(zeehoBackgroundCallbackDispatcher);
     await Workmanager().registerPeriodicTask(
-      zeehoSigninTaskId,
+      taskId,
       zeehoSigninTaskName,
       frequency: const Duration(hours: 12),
       initialDelay: const Duration(hours: 6),

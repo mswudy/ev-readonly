@@ -57,6 +57,7 @@
 2. **手机号 + 短信验证码登录**：极核官方为单会话模式，本 App 登录可能把官方 App 顶下线（反之亦然）。登录成功后自动刷新一次数据。
 3. **打开即刷新 + 手动刷新**：打开 App 或登录后自动拉取车辆列表、`vehicleHomePageV2` 快照、未读数/消息、积分、骑行摘要与本月记录；右上角可手动刷新。主界面显示在线/离线、SOC、续航、总里程、充电、锁状态、位置与数据时间；其余字段在“更多数据”里折叠展示（自动过滤加密资料、Wi-Fi、令牌、VIN）。**不请求后台定时轮询。**
 4. **自动签到**：打开 App 时在会话内自动尝试一次，并注册 iOS **后台 best-effort** 签到（`BGAppRefreshTask`，由系统按使用习惯决定是否/何时运行，不保证每天执行、也不保证准时）。流程与当前官方 H5 签到页一致：先查 App 端签到状态，未签到则 `GET /cfmotoservermine/H5/signin/info?month=YYYY-MM&server_name=SMART` 读当月日历 → `POST /cfmotoservermine/H5/signin?server_name=SMART`（空 body、UUID nonce）→ 再读日历复核并刷新 App 端连续天数；H5 请求被拒时才回退旧的 SMART `/cfmotoservermine/signin` 路径。H5 凭据优先用构建注入/本机缓存，缺失时运行时从签到页 JS 的 `VUE_APP_PRODUCTION_CONFIG` 解析当前生产配置。也可手动点“立即签到”。签到遵守幂等状态，结果以服务端复核为准；失败会显示原因。
+   - SideStore/iloader 安装会把 Bundle ID 加上团队后缀（例如 `.SB5J36WU6B`）并同步改写 `BGTaskSchedulerPermittedIdentifiers`；App 启动时用运行时 Bundle ID 生成后台任务标识并传给 Dart 与 AppDelegate，保证两端与 Info.plist 一致。
 5. **消息与积分（只读）**：显示未读数、最近消息（只读，不标记已读/不删除）、可用积分；**骑行**：今日与最近一次里程/时长、本月合计与每日记录。
 
 > 已知限制：登录令牌过期后需重新短信登录（不尝试未验证的刷新接口）；内置的 App 级凭据是应用共享凭据而非个人账号，官方可能轮换或加强风控，届时需要更新 Secrets 或在云页覆盖；H5 凭据已与本机实测到的线上 H5 2.97.68 生产配置核对一致（2027-01-01），但手机登录、真实字段与签到 POST 仍需实账号验证；骑行/消息/积分字段解析采用多候选字段名；后台签到由系统调度、可能长时间不运行；不做后台定时轮询与后台 BLE 采集。
@@ -83,6 +84,8 @@
 - [x] App 双标签 UI：骑行页 + 极核云端页（凭据/短信登录/快照/签到/消息积分/骑行）
 - [x] iOS 后台 best-effort 签到（workmanager/BGAppRefreshTask；已编译验证，真机调度待测）
 - [x] 发布构建注入 App 级凭据（GitHub Secrets → `--dart-define`，源码不含密钥）与 H5 签到路径对齐（UUID nonce、`server_name=SMART`、空 body）
+- [x] 通过 iloader 实机签名安装成功（v0.5.0；启动、系统权限与短信验证待用户解锁手机）
+- [x] 后台任务标识按运行时 Bundle ID 生成，适配 SideStore/iloader 的团队后缀
 - [ ] 真机读数对照（BMS 24S 字段与凌博 RPM，等待实车测试）
 - [ ] 极核账号实账号验证（短信登录、实际字段、H5 签到路径；凭据已注入，待用户手机实测）
 - [ ] iOS 后台签到真机验证（系统可能不按预期触发）

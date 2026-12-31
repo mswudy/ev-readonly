@@ -11,8 +11,12 @@ import workmanager_apple
     // Register the BGAppRefreshTask launch handler before launch finishes.
     // workmanager 0.9.x requires this from the AppDelegate; the Dart side
     // schedules the task with the same identifier inside initBackgroundTasks.
+    // Sideloading tools suffix the bundle id and rewrite the permitted BGTask
+    // identifiers accordingly, so derive the task id at runtime.
+    let bundleId = Bundle.main.bundleIdentifier ?? "io.github.mswudy.evreadonly"
+    let signinTaskId = bundleId + ".zeeho-signin"
     WorkmanagerPlugin.registerPeriodicTask(
-      withIdentifier: "io.github.mswudy.evreadonly.zeeho-signin",
+      withIdentifier: signinTaskId,
       frequency: NSNumber(value: 6 * 60 * 60)
     )
     // The background sign-in task runs in a separate headless engine; make

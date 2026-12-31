@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import 'background/background_tasks.dart';
 import 'ble/ev_ble_controller.dart';
@@ -11,8 +12,19 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
   FlutterBluePlus.setOperationQueueMode(OperationQueueMode.perDevice);
   // Optional iOS best-effort daily sign-in (system decides if/when it runs).
-  unawaited(initBackgroundTasks());
+  unawaited(_setupBackgroundTasks());
   runApp(EvReadonlyApp(ble: EvBleController()));
+}
+
+Future<void> _setupBackgroundTasks() async {
+  try {
+    // The installed bundle id may carry a sideloading-team suffix; the signer
+    // rewrites Info.plist's BGTask identifiers to match it.
+    final info = await PackageInfo.fromPlatform();
+    await initBackgroundTasks(bundleId: info.packageName);
+  } catch (_) {
+    // Background sign-in is optional; foreground check-in still works.
+  }
 }
 
 class EvReadonlyApp extends StatelessWidget {
