@@ -10,3 +10,5 @@ This project is MIT-licensed. Protocol facts were studied from public reverse en
 - **Higanoneko/ZEEHO-AutoSign** (no license) and **jixiaotong1999/zeeho-signin** (no license) — protocol facts only: H5/SMART check-in paths, H5 credential extraction approach and idempotency behaviour. No code copied.
 
 Runtime dependency note: `flutter_blue_plus` is distributed under the FlutterBluePlus License: free for personal use, nonprofits and educational institutions; commercial use by for-profit organizations or individuals requires a separate commercial license from its author. This project's MIT license does not replace that license.
+
+Other runtime dependencies: `http` (BSD-3-Clause), `crypto` (BSD-3-Clause), `flutter_secure_storage` (BSD-3-Clause), `shared_preferences` (BSD-3-Clause), `workmanager` (MIT). Their licenses apply to those packages themselves.

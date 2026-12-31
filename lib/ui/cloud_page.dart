@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../cloud/cloud_raw_fields.dart';
 import '../cloud/zeeho_cloud_controller.dart';
 import '../cloud/zeeho_models.dart';
 
@@ -1032,29 +1033,6 @@ class _MoreData extends StatelessWidget {
 
   final Map<String, dynamic> raw;
 
-  static const Set<String> _blockedKeys = <String>{
-    'encryptinfo',
-    'wifiaddress',
-    'vin',
-    'vinno',
-    'token',
-    'accesstoken',
-    'refreshtoken',
-    'authorization',
-    'cookie',
-    'password',
-    'secret',
-  };
-
-  bool _visible(String key) {
-    final lower = key.toLowerCase();
-    for (final blocked in _blockedKeys) {
-      if (lower.contains(blocked)) return false;
-    }
-    if (lower.contains('encrypt')) return false;
-    return true;
-  }
-
   String _display(Object? value) {
     if (value == null) return '--';
     if (value is Map || value is List) {
@@ -1088,8 +1066,9 @@ class _MoreData extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final entries = raw.entries.where((e) => _visible(e.key)).toList()
-      ..sort((a, b) => a.key.compareTo(b.key));
+    final entries =
+        raw.entries.where((e) => isVisibleCloudField(e.key)).toList()
+          ..sort((a, b) => a.key.compareTo(b.key));
     if (entries.isEmpty) return const SizedBox.shrink();
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,

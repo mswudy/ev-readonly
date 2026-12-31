@@ -1,0 +1,68 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+import 'dart:ui' show DartPluginRegistrant;
+
+import 'package:flutter/foundation.dart';
+import 'package:workmanager/workmanager.dart';
+
+import '../cloud/zeeho_cloud_controller.dart';
+
+/// BGTaskScheduler identifier. Must match Info.plist
+/// `BGTaskSchedulerPermittedIdentifiers` exactly on iOS.
+const String zeehoSigninTaskId = 'io.github.mswudy.evreadonly.zeeho-signin';
+
+/// Task name passed to Workmanager. On iOS the handler receives the uniqueName
+/// (the BGTaskScheduler identifier) instead, so the dispatcher does not switch
+/// on this value.
+const String zeehoSigninTaskName = 'zeehoSignin';
+
+/// iOS background check-in is a best-effort enhancement. iOS decides if and
+/// when this runs (typically when the user's usage pattern allows it).
+///
+/// The callback runs in a separate headless Flutter engine/isolate with its own
+/// plugin registrant (wired in AppDelegate.swift). It only touches the cloud
+/// module: BLE is never started from the background.
+@pragma('vm:entry-point')
+void zeehoBackgroundCallbackDispatcher() {
+  DartPluginRegistrant.ensureInitialized();
+  Workmanager().executeTask((task, inputData) async {
+    ZeehoCloudController? controller;
+    try {
+      controller = ZeehoCloudController();
+      // Reads Keychain credentials/session and performs at most one sign-in
+      // attempt with status check + verification. Never refresh messages or
+      // poll the vehicle here.
+      await controller.runBackgroundCheckin();
+    } catch (_) {
+      // Best effort: never log credential or server data from this isolate.
+      // Returning true avoids the OS treating a handled attempt as a crash;
+      // the next scheduled window tries again.
+    } finally {
+      controller?.dispose();
+    }
+    return true;
+  });
+}
+
+/// Registers the periodic sign-in request once per app launch (idempotent at
+/// the OS: duplicates are rejected by BGTaskScheduler and ignored by the
+/// plugin). Network is required so a check-in does not fail on a plane.
+///
+/// Failures are swallowed: background check-in is optional and must never
+/// block the UI or BLE features.
+Future<void> initBackgroundTasks() async {
+  if (kIsWeb || !Platform.isIOS) return;
+  try {
+    await Workmanager().initialize(zeehoBackgroundCallbackDispatcher);
+    await Workmanager().registerPeriodicTask(
+      zeehoSigninTaskId,
+      zeehoSigninTaskName,
+      frequency: const Duration(hours: 12),
+      initialDelay: const Duration(hours: 6),
+      constraints: Constraints(networkType: NetworkType.connected),
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.replace,
+    );
+  } catch (_) {
+    // Ignored: foreground check-in (app open) remains the primary path.
+  }
+}

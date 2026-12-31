@@ -294,12 +294,21 @@ class ZeehoCloudController extends ChangeNotifier {
       await _storage.delete(key: _kUserId);
       await _storage.delete(key: _kPhone);
       await _storage.delete(key: _kVin);
+      await _storage.delete(key: _kH5AppId);
+      await _storage.delete(key: _kH5AppSecret);
+      await _storage.delete(key: _kH5UserAgent);
+      await _storage.delete(key: _kH5ZeehoUserAgent);
     } catch (_) {
       // Clearing in-memory state below is still the safe outcome.
     }
     _appId = null;
     _appSecret = null;
     _basic = null;
+    _phone = null;
+    _h5AppId = null;
+    _h5AppSecret = null;
+    _h5UserAgent = null;
+    _h5ZeehoUserAgent = null;
     _clearSessionMemory();
     _rebuildApi();
     _notice = '已清除凭据、令牌与手机号。';
@@ -591,12 +600,37 @@ class ZeehoCloudController extends ChangeNotifier {
     _error = '登录已失效（401），请重新用短信验证码登录。';
     _token = null;
     _refreshToken = null;
+    _tokenExpiresMs = null;
     _rebuildApi();
+    // Do not keep a rejected token in the Keychain; the next app launch must
+    // start from the logged-out state instead of retrying the dead session.
+    unawaited(_persistSession());
   }
 
   // ---------------------------------------------------------------------------
   // Daily sign-in
   // ---------------------------------------------------------------------------
+
+  /// Headless entry point used by the iOS background sign-in task.
+  ///
+  /// It never touches BLE or the UI and never performs a full data refresh.
+  /// It loads the Keychain state, and if a configured session exists, runs one
+  /// best-effort sign-in attempt (status check -> SMART -> H5 fallback ->
+  /// verification). Returns a short status for the background task; the task
+  /// itself treats a handled attempt as success.
+  Future<String> runBackgroundCheckin() async {
+    if (_started) return 'skipped';
+    _started = true;
+    try {
+      await _loadPersisted();
+    } catch (_) {
+      return 'storage-unavailable';
+    }
+    _rebuildApi();
+    if (!isConfigured || !isLoggedIn) return 'skipped';
+    await _runSignIn(auto: true);
+    return _signinMessage ?? 'done';
+  }
 
   /// Auto attempt when the app opens (once per session). Prefers the SMART
   /// endpoint with the native App credentials; falls back to the H5 sign-in
