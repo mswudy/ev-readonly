@@ -81,6 +81,7 @@ abstract final class ZeehoParse {
         case 'y':
         case 'on':
         case 'online':
+        case '在线':
           return true;
         case 'false':
         case '0':
@@ -88,6 +89,7 @@ abstract final class ZeehoParse {
         case 'n':
         case 'off':
         case 'offline':
+        case '离线':
           return false;
         default:
           return null;

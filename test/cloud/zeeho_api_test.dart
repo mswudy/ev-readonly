@@ -184,6 +184,26 @@ void main() {
       },
     );
 
+    test('login takes userId from data.id when tokenInfo omits it', () async {
+      final captured = <CapturedRequest>[];
+      final api = makeApi(
+        mockClient(
+          captured,
+          (request) async => okResponse(<String, Object?>{
+            'id': '20260825003041623',
+            'tokenInfo': <String, Object?>{'access_token': accessToken},
+          }),
+        ),
+      );
+      final result = await api.loginByPhone(
+        phone: '10000000000',
+        authCode: '123456',
+      );
+      expect(result.userId, '20260825003041623');
+      expect(api.userId, '20260825003041623');
+      expect(captured.single.headers['Authorization'], 'Basic $testBasic');
+    });
+
     test('missing Basic credential fails before any request is sent', () async {
       final captured = <CapturedRequest>[];
       final api = makeApi(
@@ -1516,92 +1536,88 @@ void main() {
   });
 
   group('H5 calendar and H5 check-in', () {
-    test(
-      'H5 signin/info uses H5 credentials, H5 headers and query-only signing',
-      () async {
-        final captured = <CapturedRequest>[];
-        final api = makeApi(
-          mockClient(
-            captured,
-            (request) async => okResponse(<String, Object?>{
-              'signCount': 7,
-              'integralScore': 1,
-              'nowSignDetailVos': <Object?>[
-                <String, Object?>{
-                  'createDate': '2026-09-01',
-                  'signStatue': 3,
-                  'integralScore': 1,
-                },
-                <String, Object?>{
-                  'createDate': '2026-09-02',
-                  'signStatue': '4',
-                },
-                <String, Object?>{'createDate': '2026-09-03', 'signStatue': 5},
-                <String, Object?>{'createDate': '2026-09-04', 'signStatue': 0},
-                <String, Object?>{'createDate': '2026-09-05', 'signStatue': 2},
-                <String, Object?>{'createDate': '2026-09-06', 'signStatue': 9},
-              ],
-            }),
-          ),
-          h5: h5Credentials(),
-          session: loggedInSession(),
-        );
-        final calendar = await api.fetchH5SigninCalendar(year: 2026, month: 9);
+    test('H5 signin/info uses H5 credentials, H5 headers and query-only signing', () async {
+      final captured = <CapturedRequest>[];
+      final api = makeApi(
+        mockClient(
+          captured,
+          (request) async => okResponse(<String, Object?>{
+            'signCount': 7,
+            'integralScore': 1,
+            'nowSignDetailVos': <Object?>[
+              <String, Object?>{
+                'createDate': '2026-09-01',
+                'signStatue': 3,
+                'integralScore': 1,
+              },
+              <String, Object?>{'createDate': '2026-09-02', 'signStatue': '4'},
+              <String, Object?>{'createDate': '2026-09-03', 'signStatue': 5},
+              <String, Object?>{'createDate': '2026-09-04', 'signStatue': 0},
+              <String, Object?>{'createDate': '2026-09-05', 'signStatue': 2},
+              <String, Object?>{'createDate': '2026-09-06', 'signStatue': 9},
+            ],
+          }),
+        ),
+        h5: h5Credentials(),
+        session: loggedInSession(),
+      );
+      final calendar = await api.fetchH5SigninCalendar(year: 2026, month: 9);
 
-        final request = captured.single;
-        expect(request.method, 'GET');
-        // H5 page month is NOT zero-padded.
-        expect(
-          request.url.toString(),
-          '$h5Base/cfmotoservermine/H5/signin/info?month=2026-9',
-        );
-        expectH5Signed(
-          request,
-          appId: testH5AppId,
-          appSecret: testH5Secret,
-          userId: testUserId,
-          userAgent: 'TestUA/1.0',
-          zeehoUserAgent: 'MOBILE|TEST|ZEEHO_APP',
-        );
-        // The H5 signature is query-only, so it differs from the native style.
-        expect(
-          request.headers['Cfmoto-X-Sign'],
-          isNot(
-            referenceSign(
-              preimage: '$h5Base${request.url.path}?month=2026-9',
-              appId: testH5AppId,
-              nonce: request.headers['nonce']!,
-              timestamp: request.headers['timestamp']!,
-              appSecret: testH5Secret,
-            ),
+      final request = captured.single;
+      expect(request.method, 'GET');
+      // H5 page month is NOT zero-padded.
+      expect(
+        request.url.toString(),
+        '$h5Base/cfmotoservermine/H5/signin/info?month=2026-9&server_name=SMART',
+      );
+      expectH5Signed(
+        request,
+        appId: testH5AppId,
+        appSecret: testH5Secret,
+        userId: testUserId,
+        userAgent: 'TestUA/1.0',
+        zeehoUserAgent: 'MOBILE|TEST|ZEEHO_APP',
+        uuidNonce: true,
+      );
+      // The H5 signature is query-only, so it differs from the native style.
+      expect(
+        request.headers['Cfmoto-X-Sign'],
+        isNot(
+          referenceSign(
+            preimage:
+                '$h5Base${request.url.path}?month=2026-9&server_name=SMART',
+            appId: testH5AppId,
+            nonce: request.headers['nonce']!,
+            timestamp: request.headers['timestamp']!,
+            appSecret: testH5Secret,
           ),
-        );
-        expect(request.headers.containsKey('Cookie'), isFalse);
+        ),
+      );
+      expect(request.headers.containsKey('Cookie'), isFalse);
 
-        expect(calendar.progressCount, 7);
-        expect(calendar.integralScore, 1);
-        expect(calendar.days, hasLength(6));
-        expect(
-          calendar.days.map((day) => day.status).toList(),
-          <ZeehoSigninDayStatus>[
-            ZeehoSigninDayStatus.signed,
-            ZeehoSigninDayStatus.missed,
-            ZeehoSigninDayStatus.signed,
-            ZeehoSigninDayStatus.signed,
-            ZeehoSigninDayStatus.future,
-            ZeehoSigninDayStatus.unknown,
-          ],
-        );
-        expect(calendar.days.first.day, DateTime(2026, 9, 1));
-        expect(calendar.days.first.integralScore, 1);
-        expect(calendar.days[1].statusCode, 4);
-        expect(
-          calendar.dayOn(DateTime(2026, 9, 2))!.status,
+      expect(calendar.progressCount, 7);
+      expect(calendar.integralScore, 1);
+      expect(calendar.days, hasLength(6));
+      expect(
+        calendar.days.map((day) => day.status).toList(),
+        <ZeehoSigninDayStatus>[
+          ZeehoSigninDayStatus.signed,
           ZeehoSigninDayStatus.missed,
-        );
-        expect(calendar.dayOn(DateTime(2026, 9, 7)), isNull);
-      },
-    );
+          ZeehoSigninDayStatus.signed,
+          ZeehoSigninDayStatus.signed,
+          ZeehoSigninDayStatus.future,
+          ZeehoSigninDayStatus.unknown,
+        ],
+      );
+      expect(calendar.days.first.day, DateTime(2026, 9, 1));
+      expect(calendar.days.first.integralScore, 1);
+      expect(calendar.days[1].statusCode, 4);
+      expect(
+        calendar.dayOn(DateTime(2026, 9, 2))!.status,
+        ZeehoSigninDayStatus.missed,
+      );
+      expect(calendar.dayOn(DateTime(2026, 9, 7)), isNull);
+    });
 
     test('H5 default user agents are sent when not configured', () async {
       final captured = <CapturedRequest>[];
@@ -1616,6 +1632,7 @@ void main() {
       await api.fetchH5SigninCalendar(year: 2026, month: 12);
       final request = captured.single;
       expect(request.url.queryParameters['month'], '2026-12');
+      expect(request.url.queryParameters['server_name'], 'SMART');
       expect(
         request.headers['User-Agent'],
         ZeehoH5Credentials.defaultUserAgent,
@@ -1631,6 +1648,7 @@ void main() {
         userId: testUserId,
         userAgent: ZeehoH5Credentials.defaultUserAgent,
         zeehoUserAgent: ZeehoH5Credentials.defaultZeehoUserAgent,
+        uuidNonce: true,
       );
     });
 
@@ -1664,7 +1682,7 @@ void main() {
     );
 
     test(
-      'H5 sign-in POSTs {} with the body included in the signature',
+      'H5 sign-in POSTs an empty body to ?server_name=SMART with a UUID nonce',
       () async {
         final captured = <CapturedRequest>[];
         final api = makeApi(
@@ -1682,9 +1700,12 @@ void main() {
         final result = await api.h5Signin();
         final request = captured.single;
         expect(request.method, 'POST');
-        expect(request.url.toString(), '$h5Base/cfmotoservermine/H5/signin');
-        expect(request.body, '{}');
-        expect(request.bodyBytes, hasLength(2));
+        expect(
+          request.url.toString(),
+          '$h5Base/cfmotoservermine/H5/signin?server_name=SMART',
+        );
+        expect(request.body, isEmpty);
+        expect(request.bodyBytes, isEmpty);
         expectH5Signed(
           request,
           appId: testH5AppId,
@@ -1692,12 +1713,14 @@ void main() {
           userId: testUserId,
           userAgent: 'TestUA/1.0',
           zeehoUserAgent: 'MOBILE|TEST|ZEEHO_APP',
+          uuidNonce: true,
         );
-        // Independent check: the signed preimage is exactly "{}".
+        // Independent check: the signed preimage is exactly the query string
+        // (the H5 flow sends no body and signs no body).
         expect(
           request.headers['Cfmoto-X-Sign'],
           referenceSign(
-            preimage: '{}',
+            preimage: 'server_name=SMART',
             appId: testH5AppId,
             nonce: request.headers['nonce']!,
             timestamp: request.headers['timestamp']!,

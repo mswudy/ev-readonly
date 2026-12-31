@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import 'h5_credentials_extractor.dart';
 import 'zeeho_api.dart';
+import 'zeeho_build_credentials.dart';
 
 /// App-level state for the ZEEHO cloud side of EV Readonly.
 ///
@@ -19,19 +20,22 @@ import 'zeeho_api.dart';
 class ZeehoCloudController extends ChangeNotifier {
   /// [httpClient] is injectable for tests/offline verification. In production
   /// it is left null and an owned [http.Client] is created on first use.
-  ZeehoCloudController({FlutterSecureStorage? storage, http.Client? httpClient})
-    : _http = httpClient,
-      _storage =
-          storage ??
-          const FlutterSecureStorage(
-            // The iOS background sign-in task may run while the phone is
-            // locked; "first unlock" keeps the Keychain readable after the
-            // user's first unlock since boot, while still binding it to this
-            // device (no backup migration).
-            iOptions: IOSOptions(
-              accessibility: KeychainAccessibility.first_unlock_this_device,
-            ),
-          );
+  ZeehoCloudController({
+    FlutterSecureStorage? storage,
+    http.Client? httpClient,
+    this.buildCredentials = ZeehoBuildCredentials.current,
+  }) : _http = httpClient,
+       _storage =
+           storage ??
+           const FlutterSecureStorage(
+             // The iOS background sign-in task may run while the phone is
+             // locked; "first unlock" keeps the Keychain readable after the
+             // user's first unlock since boot, while still binding it to this
+             // device (no backup migration).
+             iOptions: IOSOptions(
+               accessibility: KeychainAccessibility.first_unlock_this_device,
+             ),
+           );
 
   static const String _kAppId = 'zeeho_app_id';
   static const String _kAppSecret = 'zeeho_app_secret';
@@ -51,6 +55,7 @@ class ZeehoCloudController extends ChangeNotifier {
       'https://h5.zeehoev.com/activity/signin';
 
   final FlutterSecureStorage _storage;
+  final ZeehoBuildCredentials buildCredentials;
   http.Client? _http;
 
   bool _started = false;
@@ -69,6 +74,7 @@ class ZeehoCloudController extends ChangeNotifier {
   String? _h5AppSecret;
   String? _h5UserAgent;
   String? _h5ZeehoUserAgent;
+  bool _usingBuiltInAppCredentials = false;
 
   ZeehoApi? _api;
 
@@ -105,6 +111,10 @@ class ZeehoCloudController extends ChangeNotifier {
       (_basic?.trim().isNotEmpty ?? false);
 
   bool get isLoggedIn => _token != null && _token!.isNotEmpty;
+
+  /// True when the active signing pair comes from build-time injection rather
+  /// than a value saved by the user.
+  bool get usingBuiltInAppCredentials => _usingBuiltInAppCredentials;
   bool get isBusy => _busy;
   bool get isSigninBusy => _signinBusy;
   bool get smsSent => _smsSent;
@@ -150,6 +160,7 @@ class ZeehoCloudController extends ChangeNotifier {
     } catch (_) {
       // Storage may be unavailable (e.g. widget tests). Stay usable.
     }
+    _applyBuildDefaults();
     _rebuildApi();
     _safeNotify();
     if (isConfigured && isLoggedIn) {
@@ -188,6 +199,30 @@ class ZeehoCloudController extends ChangeNotifier {
     _h5AppSecret = await _storage.read(key: _kH5AppSecret);
     _h5UserAgent = await _storage.read(key: _kH5UserAgent);
     _h5ZeehoUserAgent = await _storage.read(key: _kH5ZeehoUserAgent);
+  }
+
+  /// Applies build-time defaults when no complete user override is stored.
+  /// Precedence: user-saved Keychain override -> build-time default -> none.
+  void _applyBuildDefaults() {
+    final storedApp =
+        (_appId?.trim().isNotEmpty ?? false) &&
+        (_appSecret?.trim().isNotEmpty ?? false) &&
+        (_basic?.trim().isNotEmpty ?? false);
+    if (!storedApp && buildCredentials.hasAppCredentials) {
+      _appId = buildCredentials.appId.trim();
+      _appSecret = buildCredentials.appSecret.trim();
+      _basic = buildCredentials.basic.trim();
+      _usingBuiltInAppCredentials = true;
+    } else {
+      _usingBuiltInAppCredentials = false;
+    }
+    final storedH5 =
+        (_h5AppId?.trim().isNotEmpty ?? false) &&
+        (_h5AppSecret?.trim().isNotEmpty ?? false);
+    if (!storedH5 && buildCredentials.hasH5Credentials) {
+      _h5AppId = buildCredentials.h5AppId.trim();
+      _h5AppSecret = buildCredentials.h5AppSecret.trim();
+    }
   }
 
   Future<void> _persistSession() async {
@@ -289,6 +324,7 @@ class ZeehoCloudController extends ChangeNotifier {
     _appId = id;
     _appSecret = secret;
     _basic = basicValue;
+    _usingBuiltInAppCredentials = false;
     _error = null;
     _notice = '凭据已保存到本机钥匙串。';
     _rebuildApi();
@@ -323,8 +359,11 @@ class ZeehoCloudController extends ChangeNotifier {
     _h5UserAgent = null;
     _h5ZeehoUserAgent = null;
     _clearSessionMemory();
+    _applyBuildDefaults();
     _rebuildApi();
-    _notice = '已清除凭据、令牌与手机号。';
+    _notice = _usingBuiltInAppCredentials
+        ? '已清除自定义凭据与登录状态，改用内置 App 级凭据。'
+        : '已清除凭据、令牌与手机号。';
     _safeNotify();
   }
 
@@ -639,6 +678,7 @@ class ZeehoCloudController extends ChangeNotifier {
     } catch (_) {
       return 'storage-unavailable';
     }
+    _applyBuildDefaults();
     _rebuildApi();
     if (!isConfigured || !isLoggedIn) return 'skipped';
     await _runSignIn(auto: true);
@@ -664,7 +704,6 @@ class ZeehoCloudController extends ChangeNotifier {
     _signinBusy = true;
     _signinMessage = null;
     _safeNotify();
-    String? smartError;
     try {
       final api = _api!;
       // 0. App-side status is the fastest idempotency check.
@@ -684,22 +723,92 @@ class ZeehoCloudController extends ChangeNotifier {
         return;
       }
 
-      // 1. SMART path using native App credentials (no extra H5 secret needed).
+      // 1. Current server flow (matches the H5 sign-in page used by the
+      // ZEEHO app): H5 info -> H5 sign-in (empty body, server_name=SMART) ->
+      // verify by re-reading the H5 calendar, then refresh the App-side count.
+      String? h5Error;
+      final now = DateTime.now();
+      final uid = _userId;
+      if (uid == null || uid.isEmpty) {
+        h5Error = '缺少用户 ID';
+      } else {
+        try {
+          final h5Ready = await _ensureH5Credentials();
+          if (!h5Ready) {
+            h5Error = 'H5 签到凭据获取失败';
+          } else {
+            final apiH5 = _api!;
+            final calendar = await apiH5.fetchH5SigninCalendar(
+              year: now.year,
+              month: now.month,
+            );
+            _signinCalendar = calendar;
+            if (calendar.dayOn(now)?.status == ZeehoSigninDayStatus.signed) {
+              await _refreshStatusAfter();
+              _signinMessage = _signedMessage(
+                _signinStatus?.consecutiveDays ?? calendar.progressCount,
+              );
+              return;
+            }
+            final result = await apiH5.h5Signin();
+            bool? confirmed;
+            String? dayMessage;
+            try {
+              final after = await apiH5.fetchH5SigninCalendar(
+                year: now.year,
+                month: now.month,
+              );
+              _signinCalendar = after;
+              final day = after.dayOn(now);
+              confirmed = day?.status == ZeehoSigninDayStatus.signed;
+              if (confirmed) {
+                dayMessage = day?.integralScore == null
+                    ? null
+                    : '签到 +${day!.integralScore} 积分';
+              }
+            } catch (_) {}
+            await _refreshStatusAfter();
+            if (confirmed == true || _signinStatus?.signedToday == true) {
+              final days =
+                  _signinStatus?.consecutiveDays ?? calendar.progressCount;
+              _signinMessage = result.newlySigned
+                  ? '签到成功，已连续 ${days ?? '--'} 天'
+                        '${dayMessage == null ? '' : '，$dayMessage'}'
+                  : _signedMessage(days);
+              return;
+            }
+            h5Error = '签到结果未确认';
+          }
+        } on ZeehoAuthException {
+          _handleAuthExpired();
+          _signinMessage = '签到失败：登录已失效，请重新登录。';
+          return;
+        } on ZeehoException catch (e) {
+          h5Error = e.message;
+        } catch (_) {
+          h5Error = 'H5 签到请求失败';
+        }
+      }
+
+      // 2. Legacy fallback: SMART endpoints with App credentials. Kept for
+      // compatibility with older gateways; the H5 flow above is primary.
+      final apiSmart = _api!;
+      String? smartError;
       try {
-        final status = await api.fetchSmartSigninStatus();
+        final status = await apiSmart.fetchSmartSigninStatus();
         if (status.signedToday == true) {
           await _refreshStatusAfter();
           _signinMessage = _signedMessage(status.consecutiveDays);
           return;
         }
-        await api.smartSignin();
-        final verified = await api.fetchSmartSigninStatus();
+        await apiSmart.smartSignin();
+        final verified = await apiSmart.fetchSmartSigninStatus();
         if (verified.signedToday == true) {
           await _refreshStatusAfter();
           _signinMessage = _signedMessage(verified.consecutiveDays);
           return;
         }
-        smartError = '签到请求已发送，但未能确认今日状态。';
+        smartError = '签到请求已发送，但未能确认今日状态';
       } on ZeehoAuthException {
         await _refreshStatusAfter();
         _signinMessage = '签到失败：登录已失效，请重新登录。';
@@ -707,71 +816,10 @@ class ZeehoCloudController extends ChangeNotifier {
       } on ZeehoException catch (e) {
         smartError = e.message;
       } catch (_) {
-        smartError = 'SMART 签到请求失败。';
+        smartError = 'SMART 签到请求失败';
       }
 
-      // 2. H5 fallback: needs H5 credentials + user id.
-      final uid = _userId;
-      if (uid == null || uid.isEmpty) {
-        _signinMessage = '签到未完成：$smartError；缺少用户 ID，无法尝试 H5 签到。';
-        return;
-      }
-      final now = DateTime.now();
-      try {
-        final h5Ready = await _ensureH5Credentials();
-        if (!h5Ready) {
-          _signinMessage = '签到失败：$smartError；H5 签到凭据获取失败。';
-          return;
-        }
-        final api2 = _api!;
-        final calendar = await api2.fetchH5SigninCalendar(
-          year: now.year,
-          month: now.month,
-        );
-        _signinCalendar = calendar;
-        final today = calendar.dayOn(now);
-        if (today?.status == ZeehoSigninDayStatus.signed) {
-          await _refreshStatusAfter();
-          _signinMessage = _signedMessage(_signinStatus?.consecutiveDays);
-          return;
-        }
-        final result = await api2.h5Signin();
-        // Verify: H5 calendar first, then the App-side count as fallback.
-        bool? confirmed;
-        String? dayMessage;
-        try {
-          final after = await api2.fetchH5SigninCalendar(
-            year: now.year,
-            month: now.month,
-          );
-          _signinCalendar = after;
-          final day = after.dayOn(now);
-          confirmed = day?.status == ZeehoSigninDayStatus.signed;
-          if (confirmed) {
-            dayMessage = day?.integralScore == null
-                ? null
-                : '签到 +${day!.integralScore} 积分';
-          }
-        } catch (_) {}
-        await _refreshStatusAfter();
-        if (confirmed == true || _signinStatus?.signedToday == true) {
-          _signinMessage = result.newlySigned
-              ? '签到成功，已连续 ${_signinStatus?.consecutiveDays ?? '--'} 天'
-                    '${dayMessage == null ? '' : '，$dayMessage'}'
-              : _signedMessage(_signinStatus?.consecutiveDays);
-        } else {
-          _signinMessage =
-              '签到结果未确认：${result.newlySigned ? '请求返回成功' : '服务端提示已签到'}，但状态复核未通过。'
-              '（SMART：$smartError）';
-        }
-      } on ZeehoAuthException {
-        _handleAuthExpired();
-        _signinMessage = '签到失败：登录已失效，请重新登录。';
-      } on ZeehoException catch (e) {
-        _signinMessage = '签到失败：${e.message}（SMART：$smartError）';
-      } catch (_) {
-        _signinMessage = '签到失败：网络或解析异常，请稍后重试。';
-      }
+      _signinMessage = '签到失败：$smartError（H5：$h5Error）';
     } finally {
       _signinBusy = false;
       _safeNotify();

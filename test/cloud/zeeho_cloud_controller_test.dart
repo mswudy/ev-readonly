@@ -308,13 +308,15 @@ void main() {
     expect(controller.isLoggedIn, isFalse);
   });
 
-  test('background sign-in with SMART: status check, POST, verify and refresh status', () async {
+  test('background sign-in falls back to SMART when H5 is rejected: status, POST, verify, refresh', () async {
     FlutterSecureStorage.setMockInitialValues(<String, String>{
       _kAppId: testAppId,
       _kAppSecret: testAppSecret,
       _kBasic: testBasic,
       _kToken: accessToken,
       _kUserId: 'U42',
+      'zeeho_h5_app_id': testH5AppId,
+      'zeeho_h5_app_secret': testH5Secret,
     });
     final captured = <http.Request>[];
     var countCalls = 0;
@@ -322,6 +324,13 @@ void main() {
     final client = MockClient((request) async {
       captured.add(request);
       final path = request.url.path;
+      if (request.url.host == 'h5.zeehoev.com' &&
+          path == '/cfmotoservermine/H5/signin/info') {
+        return jsonResponse(<String, Object?>{
+          'code': '30125',
+          'message': 'permit error',
+        });
+      }
       if (request.url.host == 'h5.zeehoev.com' &&
           path == '/cfmotoservermine/signin') {
         if (request.method == 'GET') {
@@ -370,6 +379,103 @@ void main() {
     // No H5 credential extraction / fallback request was needed.
     expect(
       captured.where((r) => r.url.path.contains('/activity/signin')),
+      isEmpty,
+    );
+  });
+
+  test('background sign-in prefers H5: info, empty-body POST, verification and status refresh', () async {
+    FlutterSecureStorage.setMockInitialValues(<String, String>{
+      _kAppId: testAppId,
+      _kAppSecret: testAppSecret,
+      _kBasic: testBasic,
+      _kToken: accessToken,
+      _kUserId: 'U42',
+      'zeeho_h5_app_id': testH5AppId,
+      'zeeho_h5_app_secret': testH5Secret,
+    });
+    final captured = <http.Request>[];
+    var infoCalls = 0;
+    var countCalls = 0;
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final today = '${now.year}-${two(now.month)}-${two(now.day)}';
+    final client = MockClient((request) async {
+      captured.add(request);
+      final path = request.url.path;
+      if (request.url.host == 'h5.zeehoev.com' &&
+          path == '/cfmotoservermine/H5/signin/info') {
+        infoCalls++;
+        final signed = infoCalls >= 2;
+        return okResponse(<String, Object?>{
+          'signCount': signed ? 6 : 5,
+          'nowSignDetailVos': <Object?>[
+            <String, Object?>{
+              'createDate': today,
+              'signStatue': signed ? 3 : 4,
+              'integralScore': signed ? 1 : 0,
+            },
+          ],
+        });
+      }
+      if (request.url.host == 'h5.zeehoev.com' &&
+          path == '/cfmotoservermine/H5/signin') {
+        return okResponse(<String, Object?>{
+          'integralScore': 1,
+          'continueDays': 6,
+        });
+      }
+      if (path.endsWith('/signin/count')) {
+        countCalls++;
+        return okResponse(
+          countCalls == 1
+              ? <String, Object?>{'count': 5, 'signStatus': 0}
+              : <String, Object?>{'count': 6, 'signStatus': 1},
+        );
+      }
+      return http.Response('unhandled ${request.method} ${request.url}', 500);
+    });
+    final controller = ZeehoCloudController(httpClient: client);
+    addTearDown(controller.dispose);
+
+    final result = await controller.runBackgroundCheckin();
+
+    expect(result, contains('签到成功'));
+    expect(result, contains('连续 6 天'));
+    expect(controller.signinStatus!.signedToday, isTrue);
+    expect(controller.signinStatus!.consecutiveDays, 6);
+    expect(infoCalls, 2);
+    expect(countCalls, 2);
+
+    final h5Posts = captured
+        .where((r) => r.url.path == '/cfmotoservermine/H5/signin')
+        .toList();
+    expect(h5Posts, hasLength(1));
+    expect(h5Posts.single.method, 'POST');
+    expect(
+      h5Posts.single.url.toString(),
+      'https://h5.zeehoev.com/cfmotoservermine/H5/signin?server_name=SMART',
+    );
+    expect(h5Posts.single.body, isEmpty);
+    expect(h5Posts.single.headers['user_id'], 'U42');
+    expect(h5Posts.single.headers['appId'], testH5AppId);
+    expect(
+      RegExp(
+        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
+      ).hasMatch(h5Posts.single.headers['nonce'] ?? ''),
+      isTrue,
+    );
+    final h5Info = captured
+        .where((r) => r.url.path == '/cfmotoservermine/H5/signin/info')
+        .toList();
+    expect(h5Info, hasLength(2));
+    expect(h5Info.first.url.queryParameters['server_name'], 'SMART');
+    expect(
+      h5Info.first.url.queryParameters['month'],
+      '${now.year}-${now.month}',
+    );
+    // The legacy SMART /signin path must not be used when H5 succeeds.
+    expect(
+      captured.where((r) => r.url.path == '/cfmotoservermine/signin'),
       isEmpty,
     );
   });

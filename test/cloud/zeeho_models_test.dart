@@ -68,6 +68,7 @@ void main() {
         'on',
         'online',
         ' Online ',
+        '在线',
       ]) {
         expect(ZeehoParse.toBool(truthy), isTrue, reason: truthy);
       }
@@ -79,6 +80,7 @@ void main() {
         'n',
         'off',
         'offline',
+        '离线',
       ]) {
         expect(ZeehoParse.toBool(falsy), isFalse, reason: falsy);
       }

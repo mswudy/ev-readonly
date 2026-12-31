@@ -59,6 +59,24 @@ class ZeehoSigner {
     return buffer.toString();
   }
 
+  /// H5 nonce: a lowercase UUID v4 string (the current H5 sign-in flow signs
+  /// with a UUID nonce rather than the native `16 random + millisecond` form).
+  ///
+  /// [random] may be injected to make tests deterministic.
+  static String generateUuidNonce({Random? random}) {
+    final rng = random ?? Random.secure();
+    String hex(int count) {
+      final buffer = StringBuffer();
+      for (var i = 0; i < count; i++) {
+        buffer.write(rng.nextInt(16).toRadixString(16));
+      }
+      return buffer.toString();
+    }
+
+    final variant = '89ab'[rng.nextInt(4)];
+    return '${hex(8)}-${hex(4)}-4${hex(3)}-$variant${hex(3)}-${hex(12)}';
+  }
+
   /// RFC 3986 percent-encoding: only `A-Z a-z 0-9 - . _ ~` stay literal,
   /// everything else is UTF-8 percent-encoded (a space becomes `%20`).
   static String encode(String value) {

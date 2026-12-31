@@ -57,7 +57,22 @@ jobs:
           flutter test
 
       - name: Build iOS (unsigned)
-        run: flutter build ios --release --no-codesign
+        env:
+          # App-level ZEEHO signing credentials injected from repository
+          # secrets; never committed to the public source. Missing secrets
+          # simply leave them empty and the app falls back to manual entry.
+          ZEEHO_APP_ID: ${{ secrets.ZEEHO_APP_ID }}
+          ZEEHO_APP_SECRET: ${{ secrets.ZEEHO_APP_SECRET }}
+          ZEEHO_BASIC: ${{ secrets.ZEEHO_BASIC }}
+          ZEEHO_H5_APP_ID: ${{ secrets.ZEEHO_H5_APP_ID }}
+          ZEEHO_H5_APP_SECRET: ${{ secrets.ZEEHO_H5_APP_SECRET }}
+        run: |
+          flutter build ios --release --no-codesign \
+            --dart-define=ZEEHO_APP_ID="$ZEEHO_APP_ID" \
+            --dart-define=ZEEHO_APP_SECRET="$ZEEHO_APP_SECRET" \
+            --dart-define=ZEEHO_BASIC="$ZEEHO_BASIC" \
+            --dart-define=ZEEHO_H5_APP_ID="$ZEEHO_H5_APP_ID" \
+            --dart-define=ZEEHO_H5_APP_SECRET="$ZEEHO_H5_APP_SECRET"
 
       - name: Ad-hoc sign and package IPA
         run: |

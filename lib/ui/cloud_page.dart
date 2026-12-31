@@ -258,11 +258,16 @@ class _CloudPageState extends State<CloudPage> {
   Widget _buildConfiguredSummary(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final builtIn = cloud.usingBuiltInAppCredentials;
     return Card(
       child: ExpansionTile(
         leading: Icon(Icons.verified_user_outlined, color: colors.primary),
-        title: const Text('凭据已保存在本机钥匙串'),
-        subtitle: const Text('appId / appSecret / Basic 均不显示'),
+        title: Text(builtIn ? '内置 App 级凭据已启用' : '凭据已保存在本机钥匙串'),
+        subtitle: Text(
+          builtIn
+              ? '发布构建注入，可直接短信登录；也可展开填入自己的凭据'
+              : 'appId / appSecret / Basic 均不显示',
+        ),
         initiallyExpanded: _showCredentials,
         onExpansionChanged: (value) => setState(() => _showCredentials = value),
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
@@ -271,7 +276,8 @@ class _CloudPageState extends State<CloudPage> {
             children: [
               Expanded(
                 child: Text(
-                  '需要更换时重新填写并保存；清除会同时退出登录并删除令牌、手机号与设备选择。',
+                  '需要更换时重新填写并保存；清除会退出登录并删除令牌、手机号与设备选择'
+                  '${builtIn ? '，随后继续使用内置 App 级凭据。' : '。'}',
                   style: theme.textTheme.bodySmall,
                 ),
               ),
@@ -321,7 +327,7 @@ class _CloudPageState extends State<CloudPage> {
               const SizedBox(width: 8),
               OutlinedButton(
                 onPressed: cloud.isBusy ? null : cloud.forgetAppCredentials,
-                child: const Text('清除凭据'),
+                child: Text(builtIn ? '退出并重置' : '清除凭据'),
               ),
             ],
           ),

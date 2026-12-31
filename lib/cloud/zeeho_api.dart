@@ -404,6 +404,7 @@ class ZeehoApi {
           data['userId'] ??
           data['user_id'] ??
           data['uid'] ??
+          data['id'] ??
           userInfo?['id'] ??
           userInfo?['userId'] ??
           userInfo?['uid'] ??
@@ -698,11 +699,12 @@ class ZeehoApi {
   // -------------------------------------------------------------------------
 
   /// Reads the H5 sign-in calendar
-  /// (`GET https://h5.zeehoev.com/cfmotoservermine/H5/signin/info?month=YYYY-M`).
+  /// (`GET https://h5.zeehoev.com/cfmotoservermine/H5/signin/info?month=YYYY-M&server_name=SMART`).
   ///
-  /// Signed with the H5 credentials (query + body preimage), sends the H5
-  /// headers including `user_id`, and expects the month as `YYYY-M`
-  /// (not zero-padded). Needs [ZeehoSession.userId].
+  /// Signed with the H5 credentials (query-only preimage and a UUID nonce, as
+  /// used by the current H5 sign-in page), sends the H5 headers including
+  /// `user_id`, and expects the month as `YYYY-M` (not zero-padded). Needs
+  /// [ZeehoSession.userId].
   Future<ZeehoSigninCalendar> fetchH5SigninCalendar({
     required int year,
     required int month,
@@ -715,22 +717,24 @@ class ZeehoApi {
       path:
           '$_h5MinePrefix'
           'H5/signin/info',
-      query: <String, String>{'month': '$year-$month'},
+      query: <String, String>{'month': '$year-$month', 'server_name': 'SMART'},
       signingCredentials: ZeehoCredentials(
         appId: h5.appId,
         appSecret: h5.appSecret,
       ),
       queryOnlySigning: true,
+      uuidNonce: true,
       h5Headers: true,
     );
     return ZeehoSigninCalendar.fromData(envelope.data);
   }
 
   /// Performs the H5 daily check-in
-  /// (`POST https://h5.zeehoev.com/cfmotoservermine/H5/signin`, body `{}`).
+  /// (`POST https://h5.zeehoev.com/cfmotoservermine/H5/signin?server_name=SMART`,
+  /// empty body).
   ///
-  /// Signed with the H5 credentials where the body `{}` is part of the
-  /// signature preimage. `code == "10000"` yields `newlySigned: true`;
+  /// Signed with the H5 credentials over the query string only, with a UUID
+  /// nonce. `code == "10000"` yields `newlySigned: true`;
   /// `repeatedly_operation` yields `newlySigned: false` (already signed).
   Future<ZeehoSigninResult> h5Signin() async {
     final h5 = _requireH5();
@@ -740,12 +744,13 @@ class ZeehoApi {
       path:
           '$_h5MinePrefix'
           'H5/signin',
-      body: '{}',
+      query: const <String, String>{'server_name': 'SMART'},
       signingCredentials: ZeehoCredentials(
         appId: h5.appId,
         appSecret: h5.appSecret,
       ),
       queryOnlySigning: true,
+      uuidNonce: true,
       h5Headers: true,
       successCodes: const <String>{'10000', 'repeatedly_operation'},
     );
@@ -884,6 +889,7 @@ class ZeehoApi {
     String body = '',
     _Auth auth = _Auth.bearer,
     bool queryOnlySigning = false,
+    bool uuidNonce = false,
     ZeehoCredentials? signingCredentials,
     bool h5Headers = false,
     Set<String> successCodes = const <String>{'10000'},
@@ -921,10 +927,9 @@ class ZeehoApi {
       throw const ZeehoConfigurationException('不支持此请求方法。');
     }
     final timestamp = _clock().millisecondsSinceEpoch.toString();
-    final nonce = ZeehoSigner.generateNonce(
-      timestamp: timestamp,
-      random: _random,
-    );
+    final nonce = uuidNonce
+        ? ZeehoSigner.generateUuidNonce(random: _random)
+        : ZeehoSigner.generateNonce(timestamp: timestamp, random: _random);
 
     final String? authorization;
     switch (auth) {

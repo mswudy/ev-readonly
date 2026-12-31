@@ -197,14 +197,27 @@ void expectH5Signed(
   required String userId,
   required String userAgent,
   required String zeehoUserAgent,
+  bool uuidNonce = false,
 }) {
-  final nonce = request.headers['nonce'];
-  final timestamp = request.headers['timestamp'];
-  expect(nonce, isNotNull, reason: 'missing nonce header');
-  expect(timestamp, isNotNull, reason: 'missing timestamp header');
+  final nonceHeader = request.headers['nonce'];
+  final timestampHeader = request.headers['timestamp'];
+  expect(nonceHeader, isNotNull, reason: 'missing nonce header');
+  expect(timestampHeader, isNotNull, reason: 'missing timestamp header');
+  final nonce = nonceHeader!;
+  final timestamp = timestampHeader!;
   expect(timestamp, '${fixedNow.millisecondsSinceEpoch}');
-  expect(nonce!.length, 29);
-  expect(nonce.endsWith(timestamp!), isTrue);
+  if (uuidNonce) {
+    expect(
+      RegExp(
+        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
+      ).hasMatch(nonce),
+      isTrue,
+      reason: 'H5 nonce must be a v4 UUID',
+    );
+  } else {
+    expect(nonce.length, 29);
+    expect(nonce.endsWith(timestamp), isTrue);
+  }
 
   final param = 'appId=$appId&nonce=$nonce&timestamp=$timestamp';
   expect(request.headers['appId'], appId);
