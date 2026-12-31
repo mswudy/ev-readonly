@@ -18,7 +18,17 @@ import 'zeeho_api.dart';
 ///   refresh and after login. All credentials stay in the iOS Keychain.
 class ZeehoCloudController extends ChangeNotifier {
   ZeehoCloudController({FlutterSecureStorage? storage})
-    : _storage = storage ?? const FlutterSecureStorage();
+    : _storage =
+          storage ??
+          const FlutterSecureStorage(
+            // The iOS background sign-in task may run while the phone is
+            // locked; "first unlock" keeps the Keychain readable after the
+            // user's first unlock since boot, while still binding it to this
+            // device (no backup migration).
+            iOptions: IOSOptions(
+              accessibility: KeychainAccessibility.first_unlock_this_device,
+            ),
+          );
 
   static const String _kAppId = 'zeeho_app_id';
   static const String _kAppSecret = 'zeeho_app_secret';
