@@ -1,0 +1,809 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../protocol/lingbo_protocol.dart';
+import '../protocol/read_only_gate.dart';
+import '../protocol/yanyang_protocol.dart';
+
+enum LinkPhase { idle, connecting, connected, active, error }
+
+class ScannedDevice {
+  const ScannedDevice({
+    required this.id,
+    required this.name,
+    required this.rssi,
+  });
+
+  final String id;
+  final String name;
+  final int rssi;
+}
+
+class _PendingBms {
+  _PendingBms(this.expectedLength, this.completer);
+
+  final int expectedLength;
+  final Completer<YanyangResponseFrame> completer;
+}
+
+/// Foreground-only, read-only BLE controller for the Yanyang BMS and Lingbo
+/// LB260-SE(U). It owns the scan bus, the two independent links and the small
+/// amount of persisted device/auth state.
+class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
+  static const String _prefsBmsId = 'bms_remote_id';
+  static const String _prefsBmsName = 'bms_remote_name';
+  static const String _prefsCtrlId = 'controller_remote_id';
+  static const String _prefsCtrlName = 'controller_remote_name';
+  static const String _secureCtrlPassword = 'lingbo_bond_password';
+
+  final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
+
+  bool _started = false;
+  bool _disposed = false;
+  bool _foreground = true;
+
+  // Scan state.
+  bool _isScanning = false;
+  String? _scanError;
+  final Map<String, ScannedDevice> _scanMap = <String, ScannedDevice>{};
+  StreamSubscription<List<ScanResult>>? _scanSub;
+
+  // Selected devices.
+  String? _bmsId;
+  String? _bmsName;
+  String? _controllerId;
+  String? _controllerName;
+  String? _controllerPassword;
+  String? _setupError;
+
+  // BMS link state.
+  LinkPhase _bmsPhase = LinkPhase.idle;
+  String? _bmsError;
+  YanyangBReading? _bmsReading;
+  bool _bmsWanted = false;
+  int _bmsSession = 0;
+  BluetoothDevice? _bmsDevice;
+  StreamSubscription<List<int>>? _bmsNotifySub;
+  _PendingBms? _bmsPending;
+  final YanyangFrameAssembler _bmsAssembler = YanyangFrameAssembler();
+
+  // Controller link state.
+  LinkPhase _controllerPhase = LinkPhase.idle;
+  String? _controllerError;
+  LingboRealtimeReading? _controllerReading;
+  bool _controllerWanted = false;
+  int _controllerSession = 0;
+  BluetoothDevice? _controllerDevice;
+  StreamSubscription<List<int>>? _controllerNotifySub;
+  final LingboFrameAssembler _lingboAssembler = LingboFrameAssembler();
+  DateTime? _controllerLastFrameAt;
+
+  // ---------------------------------------------------------------- getters
+
+  bool get isScanning => _isScanning;
+  String? get scanError => _scanError;
+  String? get setupError => _setupError;
+
+  List<ScannedDevice> get scanResults {
+    final list = _scanMap.values.toList()
+      ..sort((a, b) => b.rssi.compareTo(a.rssi));
+    return List<ScannedDevice>.unmodifiable(list);
+  }
+
+  String? get bmsId => _bmsId;
+  String? get bmsName => _bmsName;
+  String? get controllerId => _controllerId;
+  String? get controllerName => _controllerName;
+  bool get hasControllerPassword => _controllerPassword != null;
+  LinkPhase get bmsPhase => _bmsPhase;
+  LinkPhase get controllerPhase => _controllerPhase;
+  String? get bmsError => _bmsError;
+  String? get controllerError => _controllerError;
+  YanyangBReading? get bmsReading => _bmsReading;
+  LingboRealtimeReading? get controllerReading => _controllerReading;
+  bool get bmsWanted => _bmsWanted;
+  bool get controllerWanted => _controllerWanted;
+
+  // ------------------------------------------------------------- lifecycle
+
+  Future<void> start() async {
+    if (_started) return;
+    _started = true;
+    _foreground = true;
+    WidgetsBinding.instance.addObserver(this);
+    await _loadBindings();
+    _notify();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _onForeground();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _onBackground();
+    }
+  }
+
+  void _onBackground() {
+    if (!_foreground) return;
+    _foreground = false;
+    _scanSub?.cancel();
+    _scanSub = null;
+    _isScanning = false;
+    unawaited(FlutterBluePlus.stopScan().catchError((_) {}));
+
+    _bmsSession++;
+    _controllerSession++;
+    _abortBmsPending(StateError('应用已进入后台'));
+    unawaited(_bmsNotifySub?.cancel().catchError((_) {}));
+    _bmsNotifySub = null;
+    unawaited(_controllerNotifySub?.cancel().catchError((_) {}));
+    _controllerNotifySub = null;
+
+    final oldBms = _bmsDevice;
+    final oldController = _controllerDevice;
+    _bmsDevice = null;
+    _controllerDevice = null;
+    _safeDisconnect(oldBms);
+    _safeDisconnect(oldController);
+
+    _bmsPhase = LinkPhase.idle;
+    _controllerPhase = LinkPhase.idle;
+    _notify();
+  }
+
+  void _onForeground() {
+    if (_foreground) return;
+    _foreground = true;
+    if (_bmsWanted && _bmsId != null) {
+      _restartBms();
+    }
+    if (_controllerWanted &&
+        _controllerId != null &&
+        LingboProtocol.buildBondPayload(_controllerPassword ?? '') != null) {
+      _restartController();
+    }
+    _notify();
+  }
+
+  // ----------------------------------------------------------- persistence
+
+  Future<void> _loadBindings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _bmsId = prefs.getString(_prefsBmsId);
+      _bmsName = prefs.getString(_prefsBmsName);
+      _controllerId = prefs.getString(_prefsCtrlId);
+      _controllerName = prefs.getString(_prefsCtrlName);
+    } catch (_) {
+      // Storage not available (e.g. a pure widget test); keep in-memory state.
+    }
+    try {
+      final p = await _secureStorage.read(key: _secureCtrlPassword);
+      _controllerPassword =
+          (p != null && LingboProtocol.buildBondPayload(p) != null) ? p : null;
+    } catch (_) {
+      _controllerPassword = null;
+    }
+  }
+
+  Future<void> _saveBindings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_bmsId == null) {
+        await prefs.remove(_prefsBmsId);
+        await prefs.remove(_prefsBmsName);
+      } else {
+        await prefs.setString(_prefsBmsId, _bmsId!);
+        await prefs.setString(_prefsBmsName, _bmsName ?? '');
+      }
+      if (_controllerId == null) {
+        await prefs.remove(_prefsCtrlId);
+        await prefs.remove(_prefsCtrlName);
+      } else {
+        await prefs.setString(_prefsCtrlId, _controllerId!);
+        await prefs.setString(_prefsCtrlName, _controllerName ?? '');
+      }
+    } catch (_) {
+      // Non-fatal: the selection still works in memory.
+    }
+  }
+
+  // --------------------------------------------------------------- scanning
+
+  Future<void> startScan() async {
+    if (_isScanning) return;
+    if (_bmsWanted || _controllerWanted) {
+      _scanError = '请先断开当前连接再扫描';
+      _notify();
+      return;
+    }
+    _scanError = null;
+    _setupError = null;
+    _scanMap.clear();
+    _isScanning = true;
+    _notify();
+
+    await _scanSub?.cancel();
+    _scanSub = FlutterBluePlus.onScanResults.listen(
+      _onScanResults,
+      onError: (Object e) {
+        _scanError = '扫描失败：${_friendlyError(e)}';
+      },
+    );
+
+    try {
+      await FlutterBluePlus.startScan(
+        timeout: const Duration(seconds: 10),
+        continuousUpdates: true,
+        androidUsesFineLocation: false,
+      );
+      await FlutterBluePlus.isScanning
+          .where((value) => value == false)
+          .first
+          .timeout(const Duration(seconds: 14));
+    } catch (e) {
+      _scanError = '扫描失败：${_friendlyError(e)}';
+    } finally {
+      _isScanning = false;
+      await _scanSub?.cancel();
+      _scanSub = null;
+      _notify();
+    }
+  }
+
+  Future<void> stopScan() async {
+    try {
+      await FlutterBluePlus.stopScan();
+    } catch (_) {}
+    await _scanSub?.cancel();
+    _scanSub = null;
+    _isScanning = false;
+    _notify();
+  }
+
+  void _onScanResults(List<ScanResult> results) {
+    var changed = false;
+    for (final r in results) {
+      final id = r.device.remoteId.str;
+      final advName = r.advertisementData.advName.trim();
+      final platformName = r.device.platformName.trim();
+      final name = advName.isNotEmpty
+          ? advName
+          : platformName.isNotEmpty
+          ? platformName
+          : '未命名设备';
+      final previous = _scanMap[id];
+      if (previous == null ||
+          previous.name != name ||
+          previous.rssi != r.rssi) {
+        _scanMap[id] = ScannedDevice(id: id, name: name, rssi: r.rssi);
+        changed = true;
+      }
+    }
+    if (changed) _notify();
+  }
+
+  // --------------------------------------------------------- device choice
+
+  Future<void> selectBms(ScannedDevice device) async {
+    await stopScan();
+    _bmsWanted = false;
+    _bmsSession++;
+    _abortBmsPending(StateError('已切换保护板'));
+    unawaited(_bmsNotifySub?.cancel().catchError((_) {}));
+    _bmsNotifySub = null;
+    final old = _bmsDevice;
+    _bmsDevice = null;
+    _safeDisconnect(old);
+    _bmsId = device.id;
+    _bmsName = device.name;
+    _bmsReading = null;
+    _bmsPhase = LinkPhase.idle;
+    _bmsError = null;
+    _setupError = null;
+    await _saveBindings();
+    _notify();
+  }
+
+  Future<void> selectController(ScannedDevice device) async {
+    await stopScan();
+    _controllerWanted = false;
+    _controllerSession++;
+    unawaited(_controllerNotifySub?.cancel().catchError((_) {}));
+    _controllerNotifySub = null;
+    final old = _controllerDevice;
+    _controllerDevice = null;
+    _safeDisconnect(old);
+    _controllerId = device.id;
+    _controllerName = device.name;
+    _controllerReading = null;
+    _controllerPhase = LinkPhase.idle;
+    _controllerError = null;
+    _setupError = null;
+    await _saveBindings();
+    _notify();
+  }
+
+  /// Returns true when the password is exactly six ASCII digits and was stored.
+  Future<bool> setControllerPassword(String value) async {
+    final trimmed = value.trim();
+    if (LingboProtocol.buildBondPayload(trimmed) == null) {
+      _controllerError = '凌博连接密码必须是恰好 6 位数字';
+      _notify();
+      return false;
+    }
+    _controllerPassword = trimmed;
+    try {
+      await _secureStorage.write(key: _secureCtrlPassword, value: trimmed);
+    } catch (_) {
+      // In-memory still works if secure storage is unavailable.
+    }
+    _controllerError = null;
+    _notify();
+    return true;
+  }
+
+  // --------------------------------------------------------- user commands
+
+  Future<void> connectSelected() async {
+    await stopScan();
+    _setupError = null;
+    if (_bmsId == null && _controllerId == null) {
+      _setupError = '请先扫描并选择至少一个设备';
+      _notify();
+      return;
+    }
+
+    _bmsWanted = _bmsId != null;
+    if (_controllerId != null) {
+      if (LingboProtocol.buildBondPayload(_controllerPassword ?? '') == null) {
+        _controllerWanted = false;
+        _controllerError = '请先输入凌博的 6 位数字连接密码';
+      } else {
+        _controllerWanted = true;
+        _controllerError = null;
+      }
+    } else {
+      _controllerWanted = false;
+    }
+
+    if (_bmsWanted) _restartBms();
+    if (_controllerWanted) _restartController();
+    _notify();
+  }
+
+  Future<void> disconnect() async {
+    _bmsWanted = false;
+    _controllerWanted = false;
+    _bmsSession++;
+    _controllerSession++;
+    _abortBmsPending(StateError('已断开'));
+    await _bmsNotifySub?.cancel();
+    _bmsNotifySub = null;
+    await _controllerNotifySub?.cancel();
+    _controllerNotifySub = null;
+    final bd = _bmsDevice;
+    final cd = _controllerDevice;
+    _bmsDevice = null;
+    _controllerDevice = null;
+    await _safeDisconnectAsync(bd);
+    await _safeDisconnectAsync(cd);
+    _bmsPhase = LinkPhase.idle;
+    _controllerPhase = LinkPhase.idle;
+    _bmsReading = null;
+    _controllerReading = null;
+    _bmsError = null;
+    _controllerError = null;
+    _setupError = null;
+    _notify();
+  }
+
+  // ----------------------------------------------------------- BMS link
+
+  void _restartBms() {
+    _bmsSession++;
+    _abortBmsPending(StateError('重新连接保护板'));
+    unawaited(_bmsNotifySub?.cancel().catchError((_) {}));
+    _bmsNotifySub = null;
+    final old = _bmsDevice;
+    _bmsDevice = null;
+    _safeDisconnect(old);
+    _bmsAssembler.reset();
+    final session = _bmsSession;
+    _bmsPhase = LinkPhase.connecting;
+    _bmsError = null;
+    unawaited(_runBms(session));
+  }
+
+  Future<void> _runBms(int session) async {
+    var attempt = 0;
+    while (_canRun(session, _bmsWanted)) {
+      try {
+        _bmsPhase = LinkPhase.connecting;
+        _bmsError = null;
+        _notify();
+        await _connectBmsOnce(session);
+        attempt = 0;
+      } catch (e) {
+        if (!_isCurrentBms(session)) break;
+        _bmsPhase = LinkPhase.error;
+        _bmsError = _bmsFriendlyError(e);
+        _notify();
+      }
+      if (!_canRun(session, _bmsWanted)) break;
+      attempt++;
+      final delaySeconds = math.min(15, 1 << math.min(attempt - 1, 4));
+      await Future<void>.delayed(Duration(seconds: delaySeconds));
+    }
+    if (_isCurrentBms(session) && _bmsPhase != LinkPhase.error) {
+      _bmsPhase = LinkPhase.idle;
+      _notify();
+    }
+  }
+
+  bool _isCurrentBms(int session) => !_disposed && session == _bmsSession;
+
+  bool _canRun(int session, bool wanted) {
+    return !_disposed && _foreground && wanted && _isCurrentBms(session);
+  }
+
+  Future<void> _connectBmsOnce(int session) async {
+    final id = _bmsId;
+    if (id == null) throw StateError('未选择保护板');
+    final device = BluetoothDevice.fromId(id);
+    _bmsDevice = device;
+    StreamSubscription<List<int>>? notifySub;
+    try {
+      await device.connect(
+        license: License.nonprofit,
+        timeout: const Duration(seconds: 15),
+        mtu: 247,
+      );
+      if (!_canRun(session, _bmsWanted)) return;
+
+      final services = await device.discoverServices();
+      final ffe0 = _findService(services, 'ffe0');
+      if (ffe0 == null) throw StateError('未找到彦阳 FFE0 服务');
+      final notify = _findCharacteristic(ffe0, 'ffe1');
+      final write = _findCharacteristic(ffe0, 'ffe2');
+      if (notify == null) throw StateError('未找到彦阳 FFE1 通知特征');
+      if (write == null) throw StateError('未找到彦阳 FFE2 写入特征');
+
+      _bmsAssembler.reset();
+      _abortBmsPending(StateError('重新订阅保护板通知'));
+      notifySub = notify.onValueReceived.listen(_onBmsNotification);
+      _bmsNotifySub = notifySub;
+      await notify.setNotifyValue(true);
+      if (!_canRun(session, _bmsWanted)) return;
+      _bmsPhase = LinkPhase.connected;
+      _notify();
+
+      // Identify the B generation once; the 1/79 block repeats the magic, so a
+      // missing/exception response here is not fatal by itself.
+      try {
+        await _bmsQuery(write, 0x003F, 4, 8, session);
+      } catch (e) {
+        if (!_canRun(session, _bmsWanted)) return;
+      }
+
+      while (_canRun(session, _bmsWanted) && device.isConnected) {
+        final basic = await _bmsQuery(write, 0x0001, 79, 158, session);
+        final status = await _bmsQuery(write, 0x0050, 80, 160, session);
+        final reading = YanyangProtocol.decodeB(basic: basic, status: status);
+        if (reading == null) {
+          throw StateError('彦阳 B 代数据格式不匹配，请确认板型/固件');
+        }
+        _bmsReading = reading;
+        _bmsPhase = LinkPhase.active;
+        _bmsError = null;
+        _notify();
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      if (_canRun(session, _bmsWanted)) {
+        throw StateError('彦阳蓝牙连接已断开（BMS 可能已进入休眠）');
+      }
+    } finally {
+      await notifySub?.cancel();
+      if (identical(_bmsNotifySub, notifySub)) _bmsNotifySub = null;
+      if (identical(_bmsDevice, device)) _bmsDevice = null;
+      if (_isCurrentBms(session)) {
+        _abortBmsPending(StateError('保护板连接结束'));
+        await _safeDisconnectAsync(device);
+      }
+    }
+  }
+
+  Future<List<int>> _bmsQuery(
+    BluetoothCharacteristic writeChar,
+    int register,
+    int count,
+    int expectedLength,
+    int session,
+  ) async {
+    if (_bmsPending != null) {
+      throw StateError('保护板同时只能有一条查询');
+    }
+    final request = YanyangProtocol.buildReadRequest(register, count);
+    if (!ReadOnlyGate.allowsYanyangBmsWrite(request)) {
+      throw StateError('已拒绝非白名单彦阳写入帧');
+    }
+    final completer = Completer<YanyangResponseFrame>();
+    final pending = _PendingBms(expectedLength, completer);
+    _bmsPending = pending;
+    try {
+      await writeChar.write(request, withoutResponse: false, timeout: 5);
+      return (await completer.future.timeout(const Duration(seconds: 3)))
+          .payload;
+    } finally {
+      if (identical(_bmsPending, pending)) _bmsPending = null;
+    }
+  }
+
+  void _onBmsNotification(List<int> value) {
+    final frames = _bmsAssembler.addChunk(value);
+    for (final frame in frames) {
+      final pending = _bmsPending;
+      if (pending == null || pending.completer.isCompleted) continue;
+      if (frame.address != YanyangProtocol.defaultAddress) continue;
+      if (frame.isException) {
+        _bmsPending = null;
+        pending.completer.completeError(
+          StateError(
+            '彦阳返回异常码 0x${(frame.exceptionCode ?? 0).toRadixString(16)}',
+          ),
+        );
+      } else if (frame.payload.length == pending.expectedLength) {
+        _bmsPending = null;
+        pending.completer.complete(frame);
+      }
+    }
+  }
+
+  void _abortBmsPending(Object error) {
+    final pending = _bmsPending;
+    _bmsPending = null;
+    if (pending != null && !pending.completer.isCompleted) {
+      pending.completer.completeError(error);
+    }
+  }
+
+  String _bmsFriendlyError(Object e) {
+    final text = _friendlyError(e);
+    if (text.contains('已断开') || text.contains('disconnected')) {
+      return '连接已断开，正在等待重连：$text';
+    }
+    return '连接失败：$text';
+  }
+
+  // ------------------------------------------------------- controller link
+
+  void _restartController() {
+    _controllerSession++;
+    unawaited(_controllerNotifySub?.cancel().catchError((_) {}));
+    _controllerNotifySub = null;
+    final old = _controllerDevice;
+    _controllerDevice = null;
+    _safeDisconnect(old);
+    _lingboAssembler.reset();
+    _controllerLastFrameAt = null;
+    final session = _controllerSession;
+    _controllerPhase = LinkPhase.connecting;
+    _controllerError = null;
+    unawaited(_runController(session));
+  }
+
+  Future<void> _runController(int session) async {
+    var attempt = 0;
+    while (_canRun(session, _controllerWanted)) {
+      try {
+        _controllerPhase = LinkPhase.connecting;
+        _controllerError = null;
+        _notify();
+        await _connectControllerOnce(session);
+        attempt = 0;
+      } catch (e) {
+        if (!_isCurrentController(session)) break;
+        _controllerPhase = LinkPhase.error;
+        _controllerError = _controllerFriendlyError(e);
+        _notify();
+      }
+      if (!_canRun(session, _controllerWanted)) break;
+      attempt++;
+      final delaySeconds = math.min(15, 1 << math.min(attempt - 1, 4));
+      await Future<void>.delayed(Duration(seconds: delaySeconds));
+    }
+    if (_isCurrentController(session) && _controllerPhase != LinkPhase.error) {
+      _controllerPhase = LinkPhase.idle;
+      _notify();
+    }
+  }
+
+  bool _isCurrentController(int session) =>
+      !_disposed && session == _controllerSession;
+
+  Future<void> _connectControllerOnce(int session) async {
+    final id = _controllerId;
+    if (id == null) throw StateError('未选择凌博控制器');
+    final bond = LingboProtocol.buildBondPayload(_controllerPassword ?? '');
+    if (bond == null) throw StateError('凌博连接密码必须是恰好 6 位数字');
+    final device = BluetoothDevice.fromId(id);
+    _controllerDevice = device;
+    StreamSubscription<List<int>>? notifySub;
+    try {
+      await device.connect(
+        license: License.nonprofit,
+        timeout: const Duration(seconds: 15),
+        mtu: 247,
+      );
+      if (!_canRun(session, _controllerWanted)) return;
+
+      final services = await device.discoverServices();
+      final fff0 = _findService(services, 'fff0');
+      if (fff0 == null) throw StateError('未找到凌博 FFF0 服务');
+      final rx = _findCharacteristic(fff0, 'fff1');
+      final tx = _findCharacteristic(fff0, 'fff2');
+      if (rx == null) throw StateError('未找到凌博 FFF1 通知特征');
+      if (tx == null) throw StateError('未找到凌博 FFF2 写入特征');
+      final ffc0 = _findService(services, 'ffc0');
+      final at = ffc0 == null ? null : _findCharacteristic(ffc0, 'ffc1');
+      if (at == null) throw StateError('未找到凌博 FFC1 加密认证特征');
+
+      // Authentication write first; this is the only non-read write allowed.
+      if (!ReadOnlyGate.allowsLingboBondWrite(bond)) {
+        throw StateError('加密认证载荷未通过白名单');
+      }
+      await at.write(bond, withoutResponse: false, timeout: 5);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      if (!_canRun(session, _controllerWanted)) return;
+
+      _lingboAssembler.reset();
+      _controllerLastFrameAt = null;
+      _controllerReading = null;
+      notifySub = rx.onValueReceived.listen(_onControllerNotification);
+      _controllerNotifySub = notifySub;
+      await rx.setNotifyValue(true);
+      if (!_canRun(session, _controllerWanted)) return;
+      _controllerPhase = LinkPhase.connected;
+      _notify();
+
+      await _lingboWrite(tx, LingboProtocol.readMotorCoefficientsRequest);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      final firstDeadline = DateTime.now().add(const Duration(seconds: 3));
+      while (_canRun(session, _controllerWanted) && device.isConnected) {
+        await _lingboWrite(tx, LingboProtocol.readRealtimeRequest);
+        final now = DateTime.now();
+        if (_controllerLastFrameAt == null) {
+          if (now.isAfter(firstDeadline)) {
+            throw StateError('未收到凌博数据：请确认 6 位密码正确且加密连接已启用');
+          }
+        } else if (now.difference(_controllerLastFrameAt!) >
+            const Duration(seconds: 5)) {
+          throw StateError('凌博数据超时');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      if (_canRun(session, _controllerWanted)) {
+        throw StateError('凌博蓝牙连接已断开');
+      }
+    } finally {
+      await notifySub?.cancel();
+      if (identical(_controllerNotifySub, notifySub)) {
+        _controllerNotifySub = null;
+      }
+      if (identical(_controllerDevice, device)) _controllerDevice = null;
+      if (_isCurrentController(session)) {
+        await _safeDisconnectAsync(device);
+      }
+    }
+  }
+
+  Future<void> _lingboWrite(
+    BluetoothCharacteristic writeChar,
+    List<int> frame,
+  ) async {
+    if (!ReadOnlyGate.allowsLingboDataWrite(frame)) {
+      throw StateError('已拒绝非白名单凌博写入帧');
+    }
+    // FFF2 on the LB260-SE(U) only supports write-without-response.
+    await writeChar.write(frame, withoutResponse: true, timeout: 5);
+  }
+
+  void _onControllerNotification(List<int> value) {
+    final frames = _lingboAssembler.addChunk(value);
+    for (final frame in frames) {
+      if (frame.command != 0x22 || !frame.isReply || frame.isError) continue;
+      final reading = LingboProtocol.parseRealtimeResponse(frame);
+      if (reading == null) continue;
+      _controllerReading = reading;
+      _controllerLastFrameAt = DateTime.now();
+      _controllerPhase = LinkPhase.active;
+      _controllerError = null;
+      _notify();
+    }
+  }
+
+  String _controllerFriendlyError(Object e) {
+    final text = _friendlyError(e);
+    if (text.contains('密码') || text.contains('加密')) {
+      return '加密连接认证可能失败：$text';
+    }
+    return '连接失败：$text';
+  }
+
+  // ---------------------------------------------------------------- helpers
+
+  BluetoothService? _findService(
+    List<BluetoothService> services,
+    String shortUuid,
+  ) {
+    for (final s in services) {
+      if (_uuidMatches(s.uuid, shortUuid)) return s;
+    }
+    return null;
+  }
+
+  BluetoothCharacteristic? _findCharacteristic(
+    BluetoothService service,
+    String shortUuid,
+  ) {
+    for (final c in service.characteristics) {
+      if (_uuidMatches(c.uuid, shortUuid)) return c;
+    }
+    return null;
+  }
+
+  bool _uuidMatches(Guid uuid, String shortUuid) {
+    final wanted = shortUuid.toLowerCase();
+    final s = uuid.str.toLowerCase();
+    if (s == wanted) return true;
+    final full16 = '0000$wanted-0000-1000-8000-00805f9b34fb';
+    return uuid.str128.toLowerCase() == full16;
+  }
+
+  Future<void> _safeDisconnectAsync(BluetoothDevice? device) async {
+    if (device == null) return;
+    try {
+      await device.disconnect();
+    } catch (_) {}
+  }
+
+  void _safeDisconnect(BluetoothDevice? device) {
+    if (device != null) unawaited(_safeDisconnectAsync(device));
+  }
+
+  String _friendlyError(Object e) {
+    var text = e.toString();
+    text = text.replaceAll('Exception: ', '');
+    // Never risk surfacing an auth payload in an error string.
+    text = text.replaceAll(RegExp(r'AT\+BOND=[0-9]{6}'), 'AT+BOND=******');
+    return text;
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
+    _bmsSession++;
+    _controllerSession++;
+    _abortBmsPending(StateError('已关闭'));
+    unawaited(_scanSub?.cancel().catchError((_) {}));
+    unawaited(_bmsNotifySub?.cancel().catchError((_) {}));
+    unawaited(_controllerNotifySub?.cancel().catchError((_) {}));
+    _safeDisconnect(_bmsDevice);
+    _safeDisconnect(_controllerDevice);
+    super.dispose();
+  }
+}

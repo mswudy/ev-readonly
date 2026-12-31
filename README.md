@@ -1,6 +1,6 @@
 # EV Readonly
 
-纯 iPhone、面向极核 AE4SE 的只读采集 App（Flutter）。当前是**项目骨架阶段**，骑行蓝牙链路、极核云与账号功能正在实现中。
+纯 iPhone、面向极核 AE4SE 的只读采集 App（Flutter）。当前版本已包含**前台 BLE 双链路只读采集**（彦阳 BMS + 凌博控制器），极核云与账号功能正在实现中。
 
 > 非官方项目，与极核 / ZEEHO、彦阳、凌博无关。车辆与控制器只读；所有凭证只保存在本机。
 
@@ -31,8 +31,22 @@
 ## 构建
 
 - 本机（Windows）开发/测试依赖 Flutter 3.50.4、Dart 3.14.4、Git；未安装 macOS/Xcode，无法本地出 IPA。
-- 推送到 `main` 或打 `v*` tag 时，GitHub Actions 的 `macos-15` runner 会运行测试并构建 unsigned/ad-hoc IPA（`.github/workflows/ios-unsigned-ipa.yml`）。
+- 推送到 `main` 或打 `v*` tag 时，GitHub Actions 的 `macos-15-intel` runner 会运行测试并构建 unsigned/ad-hoc IPA（`.github/workflows/ios-unsigned-ipa.yml`）。
 - IPA 由 SideStore 在 iPhone 上重签安装；GitHub 不需要 Apple 证书或任何 Apple 密钥。
+
+## 使用（BLE 版本）
+
+1. 打开 App，授予蓝牙权限；点击“扫描附近蓝牙”。
+2. 在扫描结果里把 `YY-AE4S-DFE4` 设为**保护板**、`LBMC-87078F` 设为**控制器**。两台设备的广播服务 UUID 都是 FFF0，所以必须按名称手动选择；也支持在列表里手动选任何设备。
+3. 输入凌博的 6 位数字连接密码（只保存到 iOS Keychain；App 不显示、不记录、不发送到网络）。这是可选的“加密连接”认证；若车辆未开启加密连接，留空即可。
+4. 点击“连接已选设备”。App 在**前台**连接两台设备：彦阳通过 FFE0/FFE1/FFE2 轮询 FC03 读块；凌博先向 FFC1 写 `AT+BOND=******`（6 位数字，带响应），再订阅 FFF1 并通过 FFF2 以**无响应写**发送 `0x20/0x22` 查询，实时显示 RPM。
+5. 锁屏/退到后台时立即断开并停止采集；回到前台自动重连已选设备。蓝牙连接断开时 App 会按 1/2/4/8/15 秒退避重试，并显示原因（如 BMS 休眠、密码/加密未通过）。可在右上角手动断开。
+
+### 只读与安全
+
+- 出站数据在 BLE 发送边界再次经过白名单校验；不提供任意 raw write 调试入口，不写入车辆/控制器参数。
+- 凌博密码只存于本机 Keychain；错误信息会去除 `AT+BOND=` 后的内容；不写入日志或仓库。
+- 本版本只有 BLE 只读采集与前台的链接管理，**尚未包含极核云登录/数据/签到/消息积分/骑行统计**，也不做锁屏后台持续采集。
 
 ## 许可证与第三方
 
@@ -46,8 +60,10 @@
 - [x] 方案调研与 GitHub 验证
 - [x] 开发环境（Windows Flutter/Dart/Git）
 - [x] GitHub 仓库与 CI 工作流骨架
-- [ ] 真实设备 GATT/字段验证
-- [ ] 彦阳只读协议层
-- [ ] 凌博加密连接 + 只读协议层
+- [x] 真实设备 GATT 通道确认（nRF Connect 截图，见需求文档 v1.11）
+- [x] 彦阳只读协议层（FC03 + B 布局 + 测试）
+- [x] 凌博只读协议层（AA55 编解码、6 位数字 AT+BOND 载荷校验、只读白名单）
+- [x] 前台双 BLE 连接管理（扫描/选设备/Keychain 密码/断线退避/前后台暂停恢复）
+- [ ] 真机读数对照（BMS 24S 字段与凌博 RPM，等待实车测试）
 - [ ] 极核云登录/数据/账号功能
 - [ ] IPA 经 SideStore 真机安装验证
