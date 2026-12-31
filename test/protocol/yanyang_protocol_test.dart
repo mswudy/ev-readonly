@@ -196,6 +196,23 @@ void main() {
     );
 
     test(
+      'accepts 31 cells but rejects a 32nd slot that overlaps MOS temperature',
+      () {
+        final status = List<int>.filled(160, 0);
+        final thirtyOne = _minimalBasic()..[148] = 31;
+        expect(
+          YanyangProtocol.decodeB(basic: thirtyOne, status: status),
+          isNotNull,
+        );
+        final thirtyTwo = _minimalBasic()..[148] = 32;
+        expect(
+          YanyangProtocol.decodeB(basic: thirtyTwo, status: status),
+          isNull,
+        );
+      },
+    );
+
+    test(
       'invalid cell values and implausible temperatures become null, not zero',
       () {
         final basic = _minimalBasic();

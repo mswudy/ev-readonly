@@ -68,10 +68,7 @@ void main() {
         final delegate = File('ios/Runner/AppDelegate.swift')
             .readAsStringSync();
         expect(delegate, contains('import workmanager_apple'));
-        expect(
-          delegate,
-          contains('WorkmanagerPlugin.registerPeriodicTask('),
-        );
+        expect(delegate, contains('WorkmanagerPlugin.registerPeriodicTask('));
         expect(delegate, contains(zeehoSigninTaskId));
         expect(
           delegate,

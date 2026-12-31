@@ -110,7 +110,10 @@ class YanyangProtocol {
     if (_u32LE(basic, 124) != magicB) return null;
 
     final cellCount = basic[148];
-    if (cellCount < 1 || cellCount > 32) return null;
+    // Cell i lives at status[2 + 2i]; the MOS temperature byte is at status[64],
+    // so a 32nd cell would read the temperature as a voltage. The B layout
+    // therefore supports at most 31 cells (the target pack is 24S).
+    if (cellCount < 1 || cellCount > 31) return null;
 
     final voltage = _i32LE(basic, 150) / 1000.0;
     if (!voltage.isFinite || voltage <= 0 || voltage > 200) return null;

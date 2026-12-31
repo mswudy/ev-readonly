@@ -17,8 +17,11 @@ import 'zeeho_api.dart';
 /// - no background polling: data refreshes when the app opens, on manual
 ///   refresh and after login. All credentials stay in the iOS Keychain.
 class ZeehoCloudController extends ChangeNotifier {
-  ZeehoCloudController({FlutterSecureStorage? storage})
-    : _storage =
+  /// [httpClient] is injectable for tests/offline verification. In production
+  /// it is left null and an owned [http.Client] is created on first use.
+  ZeehoCloudController({FlutterSecureStorage? storage, http.Client? httpClient})
+    : _http = httpClient,
+      _storage =
           storage ??
           const FlutterSecureStorage(
             // The iOS background sign-in task may run while the phone is

@@ -236,6 +236,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _onScanResults,
       onError: (Object e) {
         _scanError = '扫描失败：${_friendlyError(e)}';
+        _notify();
       },
     );
 
@@ -294,6 +295,11 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   // --------------------------------------------------------- device choice
 
   Future<void> selectBms(ScannedDevice device) async {
+    if (device.id == _controllerId) {
+      _setupError = '保护板与控制器不能选择同一台设备';
+      _notify();
+      return;
+    }
     await stopScan();
     _bmsWanted = false;
     _bmsSession++;
@@ -302,7 +308,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     _bmsNotifySub = null;
     final old = _bmsDevice;
     _bmsDevice = null;
-    _safeDisconnect(old);
+    await _safeDisconnectAsync(old);
     _bmsId = device.id;
     _bmsName = device.name;
     _bmsReading = null;
@@ -314,6 +320,11 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> selectController(ScannedDevice device) async {
+    if (device.id == _bmsId) {
+      _setupError = '保护板与控制器不能选择同一台设备';
+      _notify();
+      return;
+    }
     await stopScan();
     _controllerWanted = false;
     _controllerSession++;
@@ -321,7 +332,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     _controllerNotifySub = null;
     final old = _controllerDevice;
     _controllerDevice = null;
-    _safeDisconnect(old);
+    await _safeDisconnectAsync(old);
     _controllerId = device.id;
     _controllerName = device.name;
     _controllerReading = null;
@@ -340,12 +351,15 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _notify();
       return false;
     }
-    _controllerPassword = trimmed;
     try {
       await _secureStorage.write(key: _secureCtrlPassword, value: trimmed);
     } catch (_) {
-      // In-memory still works if secure storage is unavailable.
+      // Report failure rather than pretending it will survive a restart.
+      _controllerError = '无法写入系统钥匙串，密码未保存';
+      _notify();
+      return false;
     }
+    _controllerPassword = trimmed;
     _controllerError = null;
     _notify();
     return true;
@@ -415,15 +429,19 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     _bmsNotifySub = null;
     final old = _bmsDevice;
     _bmsDevice = null;
-    _safeDisconnect(old);
+    _bmsReading = null;
     _bmsAssembler.reset();
     final session = _bmsSession;
     _bmsPhase = LinkPhase.connecting;
     _bmsError = null;
-    unawaited(_runBms(session));
+    unawaited(_runBms(session, previousDevice: old));
   }
 
-  Future<void> _runBms(int session) async {
+  Future<void> _runBms(int session, {BluetoothDevice? previousDevice}) async {
+    // Serialize the old connection's teardown before the next connect: both
+    // wrap the same remoteId, so an overlapping disconnect could kill the new
+    // connection.
+    await _safeDisconnectAsync(previousDevice);
     var attempt = 0;
     while (_canRun(session, _bmsWanted)) {
       try {
@@ -434,6 +452,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         attempt = 0;
       } catch (e) {
         if (!_isCurrentBms(session)) break;
+        _bmsReading = null;
         _bmsPhase = LinkPhase.error;
         _bmsError = _bmsFriendlyError(e);
         _notify();
@@ -479,7 +498,9 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
 
       _bmsAssembler.reset();
       _abortBmsPending(StateError('重新订阅保护板通知'));
-      notifySub = notify.onValueReceived.listen(_onBmsNotification);
+      notifySub = notify.onValueReceived.listen(
+        (value) => _onBmsNotification(value, session),
+      );
       _bmsNotifySub = notifySub;
       await notify.setNotifyValue(true);
       if (!_canRun(session, _bmsWanted)) return;
@@ -547,7 +568,10 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void _onBmsNotification(List<int> value) {
+  void _onBmsNotification(List<int> value, int session) {
+    // A late notification from a previous connection/subscription must never
+    // touch the assembler or complete a pending query of the current session.
+    if (!_isCurrentBms(session)) return;
     final frames = _bmsAssembler.addChunk(value);
     for (final frame in frames) {
       final pending = _bmsPending;
@@ -591,16 +615,20 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     _controllerNotifySub = null;
     final old = _controllerDevice;
     _controllerDevice = null;
-    _safeDisconnect(old);
+    _controllerReading = null;
     _lingboAssembler.reset();
     _controllerLastFrameAt = null;
     final session = _controllerSession;
     _controllerPhase = LinkPhase.connecting;
     _controllerError = null;
-    unawaited(_runController(session));
+    unawaited(_runController(session, previousDevice: old));
   }
 
-  Future<void> _runController(int session) async {
+  Future<void> _runController(
+    int session, {
+    BluetoothDevice? previousDevice,
+  }) async {
+    await _safeDisconnectAsync(previousDevice);
     var attempt = 0;
     while (_canRun(session, _controllerWanted)) {
       try {
@@ -611,6 +639,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         attempt = 0;
       } catch (e) {
         if (!_isCurrentController(session)) break;
+        _controllerReading = null;
         _controllerPhase = LinkPhase.error;
         _controllerError = _controllerFriendlyError(e);
         _notify();
@@ -667,7 +696,9 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _lingboAssembler.reset();
       _controllerLastFrameAt = null;
       _controllerReading = null;
-      notifySub = rx.onValueReceived.listen(_onControllerNotification);
+      notifySub = rx.onValueReceived.listen(
+        (value) => _onControllerNotification(value, session),
+      );
       _controllerNotifySub = notifySub;
       await rx.setNotifyValue(true);
       if (!_canRun(session, _controllerWanted)) return;
@@ -717,7 +748,8 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     await writeChar.write(frame, withoutResponse: true, timeout: 5);
   }
 
-  void _onControllerNotification(List<int> value) {
+  void _onControllerNotification(List<int> value, int session) {
+    if (!_isCurrentController(session)) return;
     final frames = _lingboAssembler.addChunk(value);
     for (final frame in frames) {
       if (frame.command != 0x22 || !frame.isReply || frame.isError) continue;
@@ -785,6 +817,10 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     text = text.replaceAll('Exception: ', '');
     // Never risk surfacing an auth payload in an error string.
     text = text.replaceAll(RegExp(r'AT\+BOND=[0-9]{6}'), 'AT+BOND=******');
+    final password = _controllerPassword;
+    if (password != null && password.length >= 6) {
+      text = text.replaceAll(password, '******');
+    }
     return text;
   }
 
@@ -794,6 +830,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _bmsSession++;
