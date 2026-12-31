@@ -71,7 +71,11 @@ class HomePage extends StatelessWidget {
 }
 
 class _PlanCard extends StatelessWidget {
-  const _PlanCard({required this.icon, required this.title, required this.body});
+  const _PlanCard({
+    required this.icon,
+    required this.title,
+    required this.body,
+  });
 
   final IconData icon;
   final String title;

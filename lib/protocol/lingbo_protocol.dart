@@ -1,0 +1,217 @@
+// Read-only Lingbo (LBMC) AA55 protocol helpers.
+//
+// Protocol facts were derived from public reverse engineering:
+// - Cockpit / DataVision (MIT; AA55 framing and realtime fields)
+// - NinebotDash LingBoControllerDriver (GPL-3.0; protocol facts only, including
+//   the optional FFC0 AT+BOND password flow). No code is copied from it.
+
+import 'dart:convert';
+
+class LingboProtocol {
+  LingboProtocol._();
+
+  static const List<int> readMotorCoefficientsRequest = <int>[
+    0xAA,
+    0x55,
+    0x02,
+    0x20,
+    0x21,
+  ];
+  static const List<int> readRealtimeRequest = <int>[
+    0xAA,
+    0x55,
+    0x02,
+    0x22,
+    0x23,
+  ];
+
+  /// The only normal data writes allowed to FFF2.
+  static List<List<int>> get allowedReadRequests => const <List<int>>[
+    readMotorCoefficientsRequest,
+    readRealtimeRequest,
+  ];
+
+  static bool isAllowedReadRequest(List<int> frame) {
+    for (final allowed in allowedReadRequests) {
+      if (_bytesEqual(frame, allowed)) return true;
+    }
+    return false;
+  }
+
+  /// Builds the optional encrypted-connection authentication payload.
+  ///
+  /// Only an exact six-digit ASCII password is accepted. The returned bytes are
+  /// for FFC1 (ATCMD In Out), not for the normal FFF2 data characteristic.
+  static List<int>? buildBondPayload(String password) {
+    final trimmed = password.trim();
+    if (!RegExp(r'^[0-9]{6}$').hasMatch(trimmed)) return null;
+    return ascii.encode('AT+BOND=$trimmed\r\n');
+  }
+
+  static bool isValidBondPayload(List<int> payload) {
+    final text = ascii.decode(payload, allowInvalid: true);
+    return RegExp(r'^AT\+BOND=[0-9]{6}\r\n$').hasMatch(text);
+  }
+
+  static int sum8(List<int> bytes, [int? length]) {
+    final n = length ?? bytes.length;
+    var sum = 0;
+    for (var i = 0; i < n && i < bytes.length; i++) {
+      sum = (sum + bytes[i]) & 0xFF;
+    }
+    return sum;
+  }
+
+  /// Parses a 0x22 realtime reply. Returns null for any frame that is not a
+  /// well-formed successful 0x22 response.
+  static LingboRealtimeReading? parseRealtimeResponse(LingboFrame frame) {
+    if (frame.isError || !frame.isReply || frame.command != 0x22) return null;
+    final payload = frame.payload;
+    if (payload.length < 18) return null;
+
+    final rawRpm = _i16LE(payload, 0);
+    final rpm = rawRpm.abs();
+
+    final voltageRaw = _u16LE(payload, 6);
+    final voltage = voltageRaw / 100.0;
+    final currentRaw = _i16LE(payload, 8);
+    final current = currentRaw / 50.0;
+
+    final longFrame = payload.length >= 22;
+    final controllerTempRaw = longFrame
+        ? _u16LE(payload, 10)
+        : _i16LE(payload, 10);
+    final motorTempRaw = longFrame ? _u16LE(payload, 12) : _i16LE(payload, 12);
+
+    final faultBits = _u32LE(payload, 14);
+    final gear = payload.length >= 23 ? (payload[22] & 0x0F) : null;
+
+    double? validTemp(int raw) {
+      return raw >= -60 && raw <= 200 ? raw.toDouble() : null;
+    }
+
+    return LingboRealtimeReading(
+      rawRpm: rawRpm,
+      rpm: rpm,
+      busVoltageVolts: voltage.isFinite && voltage >= 0 && voltage <= 200
+          ? voltage
+          : null,
+      busCurrentAmps: current.isFinite && current >= -600 && current <= 1000
+          ? current
+          : null,
+      controllerTemperatureC: validTemp(controllerTempRaw),
+      motorTemperatureC: validTemp(motorTempRaw),
+      faultBits: faultBits,
+      gear: gear,
+      payloadLength: payload.length,
+      updatedAt: DateTime.now(),
+    );
+  }
+}
+
+class LingboFrame {
+  const LingboFrame(this.bytes);
+
+  final List<int> bytes;
+
+  int get declaredLength => bytes[2];
+  int get status => bytes[3];
+  bool get isError => (status & 0x80) != 0;
+  bool get isReply => (status & 0x40) != 0;
+  int get command => status & 0x3F;
+  List<int> get payload =>
+      List<int>.unmodifiable(bytes.sublist(4, bytes.length - 1));
+}
+
+/// Extracts AA55 frames from arbitrary BLE notification chunks.
+class LingboFrameAssembler {
+  final List<int> _buffer = <int>[];
+  static const int maxBufferBytes = 1024;
+
+  List<LingboFrame> addChunk(List<int> chunk) {
+    if (chunk.isEmpty) return const <LingboFrame>[];
+    _buffer.addAll(chunk);
+    if (_buffer.length > maxBufferBytes) {
+      _buffer.removeRange(0, _buffer.length - maxBufferBytes);
+    }
+
+    final frames = <LingboFrame>[];
+    var i = 0;
+    while (i + 2 < _buffer.length) {
+      if (_buffer[i] != 0xAA || _buffer[i + 1] != 0x55) {
+        i++;
+        continue;
+      }
+      final len = _buffer[i + 2];
+      if (len < 2 || len > 128) {
+        i++;
+        continue;
+      }
+      final total = len + 3;
+      if (_buffer.length - i < total) break;
+      final candidate = _buffer.sublist(i, i + total);
+      final sum = LingboProtocol.sum8(candidate, total - 1);
+      if (sum != candidate[total - 1]) {
+        i++;
+        continue;
+      }
+      frames.add(LingboFrame(List<int>.unmodifiable(candidate)));
+      i += total;
+    }
+    if (i > 0) {
+      _buffer.removeRange(0, i);
+    }
+    return frames;
+  }
+
+  void reset() => _buffer.clear();
+}
+
+class LingboRealtimeReading {
+  const LingboRealtimeReading({
+    required this.rawRpm,
+    required this.rpm,
+    required this.busVoltageVolts,
+    required this.busCurrentAmps,
+    required this.controllerTemperatureC,
+    required this.motorTemperatureC,
+    required this.faultBits,
+    required this.gear,
+    required this.payloadLength,
+    required this.updatedAt,
+  });
+
+  final int rawRpm;
+
+  /// Absolute mechanical RPM. Reverse direction is kept in [rawRpm].
+  final int rpm;
+  final double? busVoltageVolts;
+  final double? busCurrentAmps;
+  final double? controllerTemperatureC;
+  final double? motorTemperatureC;
+  final int faultBits;
+  final int? gear;
+  final int payloadLength;
+  final DateTime updatedAt;
+}
+
+int _u16LE(List<int> b, int offset) => b[offset] | (b[offset + 1] << 8);
+
+int _i16LE(List<int> b, int offset) {
+  final value = _u16LE(b, offset);
+  return (value & 0x8000) != 0 ? value - 0x10000 : value;
+}
+
+int _u32LE(List<int> b, int offset) =>
+    b[offset] |
+    (b[offset + 1] << 8) |
+    (b[offset + 2] << 16) |
+    (b[offset + 3] << 24);
+
+bool _bytesEqual(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
