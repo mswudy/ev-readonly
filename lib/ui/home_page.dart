@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../ble/ev_ble_controller.dart';
 import '../cloud/zeeho_cloud_controller.dart';
+import 'cloud_fallback.dart';
 import 'cloud_page.dart';
 import 'ride_page.dart';
 
@@ -22,8 +23,7 @@ class _HomePageState extends State<HomePage> {
   late final ZeehoCloudController _cloud;
   late final bool _ownsCloud;
   int _index = 0;
-  bool _wasAnyActive = false;
-  bool _fallbackArmed = false;
+  final CloudFallbackGate _fallback = CloudFallbackGate();
 
   EvBleController get ble => widget.ble;
 
@@ -41,25 +41,13 @@ class _HomePageState extends State<HomePage> {
       ble.controllerPhase == LinkPhase.active;
 
   void _onBleChanged() {
-    final active = _anyLinkActive;
-    if (active) {
-      if (!_wasAnyActive) {
-        _wasAnyActive = true;
-        // Arm only when the user is looking at the ride page at the moment
-        // live data appears. Returning to the ride page while a link is still
-        // active re-arms via _selectTab.
-        _fallbackArmed = _index == 0;
-      }
-      return;
-    }
-    if (!_wasAnyActive) return;
-    // Edge-triggered, one-shot: the last live link just went down. Clearing
-    // the flags here (whatever tab is visible) prevents every reconnect retry
-    // from yanking the user back to the cloud tab.
-    _wasAnyActive = false;
-    final armed = _fallbackArmed;
-    _fallbackArmed = false;
-    if (!armed || _index != 0 || !mounted) return;
+    // Edge-triggered, one-shot decision (see CloudFallbackGate): retry churn
+    // and drops observed while already on the cloud tab never re-trigger it.
+    final shouldSwitch = _fallback.onBleState(
+      anyActive: _anyLinkActive,
+      onRideTab: _index == 0,
+    );
+    if (!shouldSwitch || !mounted) return;
     // A deliberate "断开" must not yank the page; only a loss of a link the
     // app is still trying to keep counts as an automatic fallback.
     if (!ble.bmsWanted && !ble.controllerWanted) return;
@@ -70,13 +58,9 @@ class _HomePageState extends State<HomePage> {
   void _selectTab(int value) {
     setState(() {
       _index = value;
-      if (value == 1) {
-        _fallbackArmed = false;
-      } else if (_anyLinkActive) {
-        // The user came back to the ride page while data is live: a later drop
-        // should fall back to the cloud snapshot again.
-        _fallbackArmed = true;
-      }
+      // Leaving for the cloud tab disarms; coming back while data is live
+      // re-arms a future drop (see CloudFallbackGate).
+      _fallback.onTabSelected(onRideTab: value == 0, anyActive: _anyLinkActive);
     });
   }
 
