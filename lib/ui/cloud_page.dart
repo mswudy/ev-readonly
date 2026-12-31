@@ -436,6 +436,8 @@ class _CloudPageState extends State<CloudPage> {
       children.add(_buildVehicleChooser(context));
     }
     children.add(_buildSnapshotCard(context));
+    children.add(_buildBatteryCard(context));
+    children.add(_buildTireCard(context));
     children.add(_buildSigninCard(context));
     children.add(_buildPointsMessagesCard(context));
     children.add(_buildRidesCard(context));
@@ -482,9 +484,38 @@ class _CloudPageState extends State<CloudPage> {
     final colors = theme.colorScheme;
     final home = cloud.home;
     final snap = home?.snapshot;
+    final widgets = cloud.widgets;
+    final battery = cloud.batteryInfo;
     final homeError = cloud.sectionErrors['home'];
     final name =
-        snap?.vehicleName ?? cloud.selectedVehicle?.vehicleName ?? '车辆快照';
+        snap?.vehicleName ??
+        widgets?.vehicleName ??
+        cloud.selectedVehicle?.vehicleName ??
+        '车辆快照';
+    // Prefer the live battery/widget telemetry so the snapshot card and the
+    // battery card agree, falling back to the home snapshot last.
+    // `batteryLevel` is never treated as SOC.
+    final soc = battery?.socPercent ?? widgets?.socPercent ?? snap?.soc;
+    final rangeKm = battery?.rangeKm ?? widgets?.rangeKm ?? snap?.rangeKm;
+    final charging = battery?.charging ?? snap?.charging;
+    final chargeLabel = _chargeLabel(battery?.chargeStateText, charging);
+    final voltage = widgets?.voltageVolts ?? battery?.voltageVolts;
+    final address = widgets?.address?.trim();
+    final hasAddress = address != null && address.isNotEmpty;
+    final latitude = snap?.latitude ?? widgets?.latitude;
+    final longitude = snap?.longitude ?? widgets?.longitude;
+    final coordinates = (latitude == null || longitude == null)
+        ? null
+        : '${latitude.toStringAsFixed(5)}, ${longitude.toStringAsFixed(5)}';
+    final dataTime = snap?.updatedAt ?? widgets?.locationTime;
+    final lockState = snap?.lockState ?? widgets?.headLockState;
+    final hasData = snap != null || widgets != null || battery != null;
+    final moreData = mergedVisibleCloudRaw(
+      home: home?.raw,
+      widgets: widgets?.raw,
+      batteryInfo: battery?.raw,
+      tirePressure: cloud.tirePressure?.raw,
+    );
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -509,7 +540,7 @@ class _CloudPageState extends State<CloudPage> {
               ],
             ),
             const SizedBox(height: 12),
-            if (snap == null)
+            if (!hasData)
               Text(
                 homeError ?? '暂无快照；点击右上角刷新。',
                 style: theme.textTheme.bodyMedium?.copyWith(
@@ -521,7 +552,7 @@ class _CloudPageState extends State<CloudPage> {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text(
-                    snap.soc == null ? '--' : '${_fmt(snap.soc!, 0)}%',
+                    soc == null ? '--' : '${_fmt(soc, 0)}%',
                     style: theme.textTheme.displaySmall?.copyWith(
                       fontWeight: FontWeight.w700,
                       color: colors.primary,
@@ -546,40 +577,216 @@ class _CloudPageState extends State<CloudPage> {
                 children: [
                   _CloudMetric(
                     label: '续航',
-                    value: snap.rangeKm == null
-                        ? '--'
-                        : '${_fmt(snap.rangeKm!, 1)} km',
+                    value: rangeKm == null ? '--' : '${_fmt(rangeKm, 1)} km',
                   ),
                   _CloudMetric(
                     label: '总里程',
-                    value: snap.mileageKm == null
+                    value: snap?.mileageKm == null
                         ? '--'
-                        : '${_fmt(snap.mileageKm!, 1)} km',
+                        : '${_fmt(snap!.mileageKm!, 1)} km',
                   ),
+                  _CloudMetric(label: '充电', value: chargeLabel),
                   _CloudMetric(
-                    label: '充电',
-                    value: snap.charging == null
-                        ? '--'
-                        : (snap.charging! ? '充电中' : '未充电'),
+                    label: '电压',
+                    value: voltage == null ? '--' : '${_fmt(voltage, 1)} V',
                   ),
-                  _CloudMetric(label: '锁状态', value: _lockText(snap.lockState)),
-                  _CloudMetric(
-                    label: '位置',
-                    value: (snap.latitude == null || snap.longitude == null)
-                        ? '--'
-                        : '${snap.latitude!.toStringAsFixed(5)}, ${snap.longitude!.toStringAsFixed(5)}',
-                  ),
+                  _CloudMetric(label: '锁状态', value: _lockText(lockState)),
+                  if (hasAddress) _CloudMetric(label: '地址', value: address),
+                  if (coordinates != null)
+                    _CloudMetric(
+                      label: hasAddress ? '坐标' : '位置',
+                      value: coordinates,
+                    ),
                   _CloudMetric(
                     label: '数据时间',
-                    value: snap.updatedAt == null
-                        ? '--'
-                        : _fmtDateTime(snap.updatedAt!),
+                    value: dataTime == null ? '--' : _fmtDateTime(dataTime),
                   ),
                 ],
               ),
-              if (home != null && home.raw.isNotEmpty) ...[
+              if (moreData.isNotEmpty) ...[
                 const Divider(height: 24),
-                _MoreData(raw: home.raw),
+                _MoreData(raw: moreData),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Battery / charging telemetry from `batteryInfo/{vin}`, with the widget
+  /// summary (`vehicle/widgets/{vin}`) as a fallback for voltage and SOC.
+  Widget _buildBatteryCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final battery = cloud.batteryInfo;
+    final widgets = cloud.widgets;
+    final batteryError = cloud.sectionErrors['battery'];
+    final widgetsError = cloud.sectionErrors['widgets'];
+    final hasData = battery != null || widgets != null;
+    final soc = battery?.socPercent ?? widgets?.socPercent;
+    final rangeKm = battery?.rangeKm ?? widgets?.rangeKm;
+    final voltage = battery?.voltageVolts ?? widgets?.voltageVolts;
+    final errorStyle = theme.textTheme.bodySmall?.copyWith(color: colors.error);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.battery_charging_full, color: colors.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('电池与充电', style: theme.textTheme.titleMedium),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (!hasData)
+              Text(
+                batteryError ?? widgetsError ?? '暂无电池数据；点击右上角刷新。',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              )
+            else ...[
+              Wrap(
+                spacing: 20,
+                runSpacing: 12,
+                children: [
+                  _CloudMetric(
+                    label: '充电状态',
+                    value: _chargeLabel(
+                      battery?.chargeStateText,
+                      battery?.charging,
+                    ),
+                  ),
+                  _CloudMetric(
+                    label: 'BMS 电量',
+                    value: soc == null ? '--' : '${_fmt(soc, 0)}%',
+                  ),
+                  _CloudMetric(
+                    label: '电压',
+                    value: voltage == null ? '--' : '${_fmt(voltage, 1)} V',
+                  ),
+                  _CloudMetric(
+                    label: '电流',
+                    value: _withUnit(battery?.currentAmps, 'A', 1),
+                  ),
+                  _CloudMetric(
+                    label: '电池温度',
+                    value: _withUnit(battery?.batteryTempC, '°C', 1),
+                  ),
+                  _CloudMetric(
+                    label: '续航',
+                    value: rangeKm == null ? '--' : '${_fmt(rangeKm, 1)} km',
+                  ),
+                  _CloudMetric(
+                    label: '今日用电',
+                    value: _withUnit(battery?.powerUseToday, 'kWh', 2),
+                  ),
+                  _CloudMetric(
+                    label: '本月用电',
+                    value: _withUnit(battery?.powerUseMonth, 'kWh', 2),
+                  ),
+                  _CloudMetric(
+                    label: '本月充电量',
+                    value: _withUnit(battery?.powerChargeMonth, 'kWh', 2),
+                  ),
+                  _CloudMetric(
+                    label: '充电次数',
+                    value: battery?.chargeCount == null
+                        ? '--'
+                        : '${battery!.chargeCount} 次',
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '电量取 BMS SOC（bmssoc / soc）。接口里的 batteryLevel 是电池健康/在位标志，不作为电量显示。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              if (widgetsError != null) ...[
+                const SizedBox(height: 6),
+                Text('车辆组件数据读取失败：$widgetsError', style: errorStyle),
+              ],
+              if (batteryError != null) ...[
+                const SizedBox(height: 6),
+                Text('电池数据读取失败：$batteryError', style: errorStyle),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Optional cloud TPMS data (`app/vehicle/tire/monitoring`). Unbound
+  /// sensors (warningType != 0 or no value) are shown as "未绑定".
+  Widget _buildTireCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final tire = cloud.tirePressure;
+    final error = cloud.sectionErrors['tires'];
+    final front = tire?.front;
+    final rear = tire?.rear;
+    final hasData = front != null || rear != null;
+    String pressureText(ZeehoTireReading? reading) {
+      final value = reading?.pressureBar;
+      return value == null ? '未绑定' : '${_fmt(value, 2)} bar';
+    }
+
+    String tempText(ZeehoTireReading? reading) {
+      final value = reading?.tempC;
+      return value == null ? '--' : '${_fmt(value, 1)} °C';
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.tire_repair, color: colors.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('胎压（云端）', style: theme.textTheme.titleMedium),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (!hasData)
+              Text(
+                error ?? '暂无胎压数据；可能是车辆未绑定胎压传感器。',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              )
+            else ...[
+              Wrap(
+                spacing: 20,
+                runSpacing: 12,
+                children: [
+                  _CloudMetric(label: '前轮胎压', value: pressureText(front)),
+                  _CloudMetric(label: '前轮温度', value: tempText(front)),
+                  _CloudMetric(label: '后轮胎压', value: pressureText(rear)),
+                  _CloudMetric(label: '后轮温度', value: tempText(rear)),
+                ],
+              ),
+              if (error != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '胎压读取失败：$error',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.error,
+                  ),
+                ),
               ],
             ],
           ],
@@ -1032,8 +1239,9 @@ class _CloudMetric extends StatelessWidget {
   }
 }
 
-/// Collapsible raw payload view. Sensitive keys (encryption material, Wi-Fi
-/// password link, tokens, VIN) are filtered out; nulls are shown as `--`.
+/// Collapsible raw payload view. Callers pass [mergedVisibleCloudRaw], which
+/// has already filtered sensitive keys (encryption material, Wi-Fi password
+/// link, tokens, VIN); nulls are shown as `--`.
 class _MoreData extends StatelessWidget {
   const _MoreData({required this.raw});
 
@@ -1072,9 +1280,8 @@ class _MoreData extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final entries =
-        raw.entries.where((e) => isVisibleCloudField(e.key)).toList()
-          ..sort((a, b) => a.key.compareTo(b.key));
+    final entries = raw.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
     if (entries.isEmpty) return const SizedBox.shrink();
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
@@ -1117,6 +1324,18 @@ String _fmt(double value, int digits) {
   final text = value.toStringAsFixed(digits);
   if (!text.contains('.')) return text;
   return text.replaceFirst(RegExp(r'\.?0+$'), '');
+}
+
+String _withUnit(double? value, String unit, int digits) {
+  if (value == null) return '--';
+  return '${_fmt(value, digits)} $unit';
+}
+
+String _chargeLabel(String? stateText, bool? charging) {
+  final text = stateText?.trim();
+  if (text != null && text.isNotEmpty) return text;
+  if (charging == null) return '--';
+  return charging ? '充电中' : '未充电';
 }
 
 String _minutes(double? minutes) {

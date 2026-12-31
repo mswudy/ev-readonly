@@ -487,6 +487,54 @@ class ZeehoApi {
     );
   }
 
+  /// Reads the widget-oriented vehicle summary
+  /// (`GET vehicle/widgets/{vinNo}`): SOC (`bmssoc`), range, voltage, address,
+  /// location and vehicle name/image. Read-only.
+  Future<ZeehoVehicleWidgets> fetchVehicleWidgets(String vin) async {
+    final normalized = _requireVin(vin);
+    final envelope = await _send(
+      method: 'GET',
+      origin: _gatewayOrigin,
+      path:
+          '$_appPrefix'
+          'vehicle/widgets/${Uri.encodeComponent(normalized)}',
+    );
+    return ZeehoVehicleWidgets.fromMap(_requireMap(envelope.data));
+  }
+
+  /// Reads cloud battery/charging telemetry (`GET batteryInfo/{vinNo}`):
+  /// charging state, voltage, current, temperature, SOC, range and energy
+  /// usage. Read-only.
+  Future<ZeehoBatteryInfo> fetchBatteryInfo(String vin) async {
+    final normalized = _requireVin(vin);
+    final envelope = await _send(
+      method: 'GET',
+      origin: _gatewayOrigin,
+      path:
+          '$_appPrefix'
+          'batteryInfo/${Uri.encodeComponent(normalized)}',
+    );
+    return ZeehoBatteryInfo.fromMap(_requireMap(envelope.data));
+  }
+
+  /// Reads the optional cloud TPMS data
+  /// (`GET app/vehicle/tire/monitoring?vinNo=&timePeriodType=1`). Read-only;
+  /// vehicles without a bound sensor simply return no readings.
+  Future<ZeehoTirePressure> fetchTirePressure(String vin) async {
+    final normalized = _requireVin(vin);
+    final envelope = await _send(
+      method: 'GET',
+      origin: _gatewayOrigin,
+      path:
+          '$_appPrefix'
+          'app/vehicle/tire/monitoring',
+      query: <String, String>{'vinNo': normalized, 'timePeriodType': '1'},
+    );
+    final map = ZeehoParse.toMap(envelope.data);
+    if (map == null) return const ZeehoTirePressure();
+    return ZeehoTirePressure.fromMap(map);
+  }
+
   // -------------------------------------------------------------------------
   // Sign-in (read status + the daily sign-in write)
   // -------------------------------------------------------------------------

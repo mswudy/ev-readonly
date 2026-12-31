@@ -47,3 +47,30 @@ bool isSensitiveCloudField(String key) {
 
 /// Inverse of [isSensitiveCloudField]: may this key be shown in the viewer?
 bool isVisibleCloudField(String key) => !isSensitiveCloudField(key);
+
+/// Builds the payload shown in the cloud "更多数据" viewer from the read-only
+/// data sources. Each source is filtered with
+/// [isVisibleCloudField] *before* prefixing, so `widgets.vinNo` or
+/// `batteryInfo.token` can never slip past the sensitivity rules. Widget,
+/// battery and tire keys are prefixed to avoid collisions with home data.
+Map<String, dynamic> mergedVisibleCloudRaw({
+  Map<String, dynamic>? home,
+  Map<String, dynamic>? widgets,
+  Map<String, dynamic>? batteryInfo,
+  Map<String, dynamic>? tirePressure,
+}) {
+  final merged = <String, dynamic>{};
+  void add(String prefix, Map<String, dynamic>? source) {
+    if (source == null) return;
+    source.forEach((key, value) {
+      if (!isVisibleCloudField(key)) return;
+      merged['$prefix$key'] = value;
+    });
+  }
+
+  add('', home);
+  add('widgets.', widgets);
+  add('batteryInfo.', batteryInfo);
+  add('tirePressure.', tirePressure);
+  return merged;
+}

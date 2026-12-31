@@ -56,6 +56,10 @@ void main() {
         // vehicles
         'fetchVehicles',
         'fetchVehicleHome',
+        // read-only vehicle widgets / battery / TPMS extras
+        'fetchVehicleWidgets',
+        'fetchBatteryInfo',
+        'fetchTirePressure',
         // sign-in status and the daily sign-in write
         'fetchSigninStatus',
         'fetchSmartSigninCalendar',
@@ -227,6 +231,9 @@ void main() {
         'user/loginByPhone',
         'vehicle/list',
         'vehicleHomePageV2/',
+        'vehicle/widgets/',
+        'batteryInfo/',
+        'app/vehicle/tire/monitoring',
         'signin/count',
         '/cfmotoservermine/signin/info',
         'app/Message/allUnRead',

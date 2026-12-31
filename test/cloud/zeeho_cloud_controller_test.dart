@@ -30,6 +30,7 @@ MockClient _gateway({
   required Map<String, Object?> Function() homeData,
   bool unauthorized = false,
   Map<String, Object?> Function()? signStatus,
+  Set<String> failSuffixes = const <String>{},
 }) {
   return MockClient((request) async {
     captured.add(request);
@@ -42,6 +43,9 @@ MockClient _gateway({
       );
     }
     final path = request.url.path;
+    if (failSuffixes.any(path.endsWith)) {
+      return http.Response('simulated failure for $path', 500);
+    }
     if (path.endsWith('/authCode/$_phone')) return okResponse(null);
     if (path.endsWith('/user/loginByPhone')) {
       return okResponse(<String, Object?>{
@@ -58,6 +62,55 @@ MockClient _gateway({
     }
     if (path.endsWith('/vehicleHomePageV2/$_vin')) {
       return okResponse(homeData());
+    }
+    if (path.endsWith('/vehicle/widgets/$_vin')) {
+      return okResponse(<String, Object?>{
+        'bmssoc': '69',
+        'batteryLevel': '100',
+        'hmiRidableMile': 11,
+        'voltage': 79.1,
+        'address': '测试地址',
+        'vehicleName': 'Test Bike',
+        'vehicleScalePicUrl': 'https://example.test/pic.png',
+        'batteryPullOutFlag': '0',
+        'headLockState': '1',
+        'location': <String, Object?>{
+          'latitude': '30.25',
+          'longitude': 120.1,
+          'locationTime': '2026-10-23 21:00:00',
+        },
+      });
+    }
+    if (path.endsWith('/batteryInfo/$_vin')) {
+      return okResponse(<String, Object?>{
+        'chargeStateStr': '充电中',
+        'voltage': 79.14,
+        'current': 5.5,
+        'batteryTemp': 28,
+        'bmssoc': 64,
+        'hmiRidableMile': 55,
+        'powerUseToday': '1.2',
+        'powerUseMonth': 23.4,
+        'chargeCount': '12',
+      });
+    }
+    if (path.endsWith('/app/vehicle/tire/monitoring')) {
+      return okResponse(<String, Object?>{
+        'realTimeData': <Object?>[
+          <String, Object?>{
+            'sensorPosition': 1,
+            'tirePressure': '2.2',
+            'tireTemp': '31.5',
+            'warningType': 0,
+          },
+          <String, Object?>{
+            'sensorPosition': 2,
+            'tirePressure': '2.6',
+            'tireTemp': '36',
+            'warningType': 0,
+          },
+        ],
+      });
     }
     if (path.endsWith('/signin/count')) {
       return okResponse(
@@ -243,6 +296,22 @@ void main() {
       expect(controller.rideSummary!.todayMileageKm, 12.5);
       expect(controller.monthRide!.totalMileageKm, 123.4);
       expect(controller.monthRide!.days.single.date, '2026.10.01');
+      expect(controller.widgets!.socPercent, 69);
+      expect(controller.widgets!.voltageVolts, 79.1);
+      expect(controller.widgets!.address, '测试地址');
+      expect(controller.widgets!.batteryPulledOut, isFalse);
+      expect(controller.batteryInfo!.chargeStateText, '充电中');
+      expect(controller.batteryInfo!.charging, isTrue);
+      expect(controller.batteryInfo!.voltageVolts, 79.14);
+      expect(controller.batteryInfo!.currentAmps, 5.5);
+      expect(controller.batteryInfo!.batteryTempC, 28);
+      expect(controller.batteryInfo!.socPercent, 64);
+      expect(controller.batteryInfo!.powerUseToday, 1.2);
+      expect(controller.batteryInfo!.chargeCount, 12);
+      expect(controller.tirePressure!.front!.pressureBar, 2.2);
+      expect(controller.tirePressure!.front!.tempC, 31.5);
+      expect(controller.tirePressure!.rear!.pressureBar, 2.6);
+      expect(controller.tirePressure!.rear!.tempC, 36);
       expect(await FlutterSecureStorage().read(key: _kUserId), 'U42');
 
       // Every business request after login uses the Bearer token, never Basic.
@@ -265,6 +334,44 @@ void main() {
       }
     },
   );
+
+  test('a failing widgets/battery endpoint is isolated and does not blank other data', () async {
+    FlutterSecureStorage.setMockInitialValues(<String, String>{
+      _kAppId: testAppId,
+      _kAppSecret: testAppSecret,
+      _kBasic: testBasic,
+      _kToken: accessToken,
+      _kUserId: 'U42',
+    });
+    final captured = <http.Request>[];
+    final cloud = ZeehoCloudController(
+      httpClient: _gateway(
+        captured: captured,
+        homeData: _defaultHomeData,
+        failSuffixes: <String>{'/batteryInfo/$_vin'},
+      ),
+    );
+    addTearDown(cloud.dispose);
+
+    await cloud.start();
+    for (var i = 0; i < 300 && cloud.isBusy; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(cloud.isLoggedIn, isTrue);
+    expect(cloud.home, isNotNull);
+    expect(cloud.widgets, isNotNull);
+    expect(cloud.widgets!.address, '测试地址');
+    expect(cloud.batteryInfo, isNull);
+    expect(cloud.sectionErrors['battery'], isNotNull);
+    expect(cloud.sectionErrors.containsKey('widgets'), isFalse);
+    expect(cloud.tirePressure, isNotNull);
+    expect(cloud.sectionErrors.containsKey('tires'), isFalse);
+    expect(cloud.unreadCount, 2);
+    expect(cloud.totalPoints, 120);
+    expect(cloud.monthRide, isNotNull);
+  });
 
   test('a 401 clears the persisted session and blocks further calls without a token', () async {
     final captured = <http.Request>[];

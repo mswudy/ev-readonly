@@ -99,6 +99,9 @@ class ZeehoCloudController extends ChangeNotifier {
   ZeehoRideSummary? _rideSummary;
   ZeehoMonthRide? _monthRide;
   ZeehoProfile? _profile;
+  ZeehoVehicleWidgets? _widgets;
+  ZeehoBatteryInfo? _batteryInfo;
+  ZeehoTirePressure? _tirePressure;
   final Map<String, String> _sectionErrors = <String, String>{};
 
   // ---------------------------------------------------------------------------
@@ -142,6 +145,9 @@ class ZeehoCloudController extends ChangeNotifier {
   ZeehoRideSummary? get rideSummary => _rideSummary;
   ZeehoMonthRide? get monthRide => _monthRide;
   ZeehoProfile? get profile => _profile;
+  ZeehoVehicleWidgets? get widgets => _widgets;
+  ZeehoBatteryInfo? get batteryInfo => _batteryInfo;
+  ZeehoTirePressure? get tirePressure => _tirePressure;
   Map<String, String> get sectionErrors => Map.unmodifiable(_sectionErrors);
 
   bool get hasSnapshot => _home != null;
@@ -481,6 +487,9 @@ class ZeehoCloudController extends ChangeNotifier {
     _rideSummary = null;
     _monthRide = null;
     _profile = null;
+    _widgets = null;
+    _batteryInfo = null;
+    _tirePressure = null;
     _sectionErrors.clear();
     _signinMessage = null;
     _smsSent = false;
@@ -524,6 +533,9 @@ class ZeehoCloudController extends ChangeNotifier {
     _selectedVin = vin;
     _selectedVehicle = vehicle;
     _home = null;
+    _widgets = null;
+    _batteryInfo = null;
+    _tirePressure = null;
     _sectionErrors.clear();
     _safeNotify();
     try {
@@ -637,6 +649,20 @@ class ZeehoCloudController extends ChangeNotifier {
     });
     if (vin != null && vin.isNotEmpty) {
       final now = DateTime.now();
+      // Widget summary and battery telemetry are optional extras; a failure
+      // there must not blank the snapshot or other sections.
+      _widgets = null;
+      await section('widgets', () async {
+        _widgets = await api.fetchVehicleWidgets(vin);
+      });
+      _batteryInfo = null;
+      await section('battery', () async {
+        _batteryInfo = await api.fetchBatteryInfo(vin);
+      });
+      _tirePressure = null;
+      await section('tires', () async {
+        _tirePressure = await api.fetchTirePressure(vin);
+      });
       await section('rides', () async {
         _rideSummary = await api.fetchHomeRideInfo(vin);
         _monthRide = await api.fetchMyRideInfo(

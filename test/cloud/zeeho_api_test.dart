@@ -1400,6 +1400,246 @@ void main() {
     });
   });
 
+  group('vehicle widgets and battery info (read-only extras)', () {
+    test('vehicle/widgets parses range, voltage, address and location; SOC comes from bmssoc', () async {
+      final captured = <CapturedRequest>[];
+      final api = makeApi(
+        mockClient(
+          captured,
+          (request) async => okResponse(<String, Object?>{
+            'bmssoc': '76',
+            'batteryLevel': '100',
+            'hmiRidableMile': 68,
+            'voltage': 79.1,
+            'address': '测试地址',
+            'vehicleName': 'Test Bike',
+            'vehicleScalePicUrl': 'https://example.test/pic.png',
+            'batteryPullOutFlag': '0',
+            'headLockState': '1',
+            'location': <String, Object?>{
+              'latitude': '30.25',
+              'longitude': 120.1,
+              'locationTime': '2026-10-23 21:00:00',
+            },
+          }),
+        ),
+        session: loggedInSession(),
+      );
+      final widgets = await api.fetchVehicleWidgets(testVin);
+      final request = captured.single;
+      expect(request.method, 'GET');
+      expect(
+        request.url.toString(),
+        '$gateway${appPath}vehicle/widgets/$testVin',
+      );
+      expectAppSigned(request);
+      expect(widgets.socPercent, 76);
+      expect(widgets.rangeKm, 68);
+      expect(widgets.voltageVolts, 79.1);
+      expect(widgets.address, '测试地址');
+      expect(widgets.vehicleName, 'Test Bike');
+      expect(widgets.imageUrl, 'https://example.test/pic.png');
+      expect(widgets.batteryPulledOut, isFalse);
+      expect(widgets.headLockState, '1');
+      expect(widgets.latitude, 30.25);
+      expect(widgets.longitude, 120.1);
+      expect(widgets.locationTime, DateTime(2026, 10, 23, 21, 0, 0));
+    });
+
+    test(
+      'batteryInfo parses charging state, voltage, temperature and usage',
+      () async {
+        final captured = <CapturedRequest>[];
+        final api = makeApi(
+          mockClient(
+            captured,
+            (request) async => okResponse(<String, Object?>{
+              'chargeStateStr': '充电中',
+              'voltage': 79.14,
+              'current': 5.5,
+              'batteryTemp': 28,
+              'soc': '',
+              'bmssoc': 64,
+              'batteryLevel': '100',
+              'hmiRidableMile': 55,
+              'powerUseToday': '1.2',
+              'powerUseMonth': 23.4,
+              'powerChargeMonth': '30',
+              'chargeCount': '12',
+            }),
+          ),
+          session: loggedInSession(),
+        );
+        final battery = await api.fetchBatteryInfo(testVin);
+        final request = captured.single;
+        expect(request.method, 'GET');
+        expect(
+          request.url.toString(),
+          '$gateway${appPath}batteryInfo/$testVin',
+        );
+        expectAppSigned(request);
+        expect(battery.chargeStateText, '充电中');
+        expect(battery.charging, isTrue);
+        expect(battery.voltageVolts, 79.14);
+        expect(battery.currentAmps, 5.5);
+        expect(battery.batteryTempC, 28);
+        expect(battery.socPercent, 64);
+        expect(battery.rangeKm, 55);
+        expect(battery.powerUseToday, 1.2);
+        expect(battery.powerUseMonth, 23.4);
+        expect(battery.powerChargeMonth, 30);
+        expect(battery.chargeCount, 12);
+      },
+    );
+
+    test('batteryLevel alone is never used as SOC', () async {
+      final api = makeApi(
+        mockClient(
+          <CapturedRequest>[],
+          (request) async =>
+              okResponse(<String, Object?>{'batteryLevel': '100'}),
+        ),
+        session: loggedInSession(),
+      );
+      expect((await api.fetchVehicleWidgets(testVin)).socPercent, isNull);
+      expect((await api.fetchBatteryInfo(testVin)).socPercent, isNull);
+    });
+
+    test('未充电 is not treated as charging', () async {
+      final api = makeApi(
+        mockClient(
+          <CapturedRequest>[],
+          (request) async => okResponse(<String, Object?>{
+            'chargeStateStr': '未充电',
+            'bmssoc': 30,
+          }),
+        ),
+        session: loggedInSession(),
+      );
+      final battery = await api.fetchBatteryInfo(testVin);
+      expect(battery.chargeStateText, '未充电');
+      expect(battery.charging, isFalse);
+      expect(battery.socPercent, 30);
+    });
+
+    test('extras tolerate missing fields and need a VIN', () async {
+      final captured = <CapturedRequest>[];
+      final api = makeApi(
+        mockClient(
+          captured,
+          (request) async => okResponse(<String, Object?>{}),
+        ),
+        session: loggedInSession(),
+      );
+      final widgets = await api.fetchVehicleWidgets(testVin);
+      expect(widgets.socPercent, isNull);
+      expect(widgets.voltageVolts, isNull);
+      expect(widgets.address, isNull);
+      expect(widgets.batteryPulledOut, isNull);
+      final battery = await api.fetchBatteryInfo(testVin);
+      expect(battery.socPercent, isNull);
+      expect(battery.charging, isNull);
+      expect(battery.chargeStateText, isNull);
+      expect(captured, hasLength(2));
+      final error = await captureZeehoError(() => api.fetchVehicleWidgets(' '));
+      expect(error, isA<ZeehoConfigurationException>());
+      expect(captured, hasLength(2));
+    });
+  });
+
+  group('tire pressure (read-only extra)', () {
+    test(
+      'maps front/rear by sensor position and sends vinNo + period',
+      () async {
+        final captured = <CapturedRequest>[];
+        final api = makeApi(
+          mockClient(
+            captured,
+            (request) async => okResponse(<String, Object?>{
+              'realTimeData': <Object?>[
+                <String, Object?>{
+                  'sensorPosition': 2,
+                  'tirePressure': '2.6',
+                  'tireTemp': '36',
+                  'warningType': 0,
+                },
+                <String, Object?>{
+                  'sensorPosition': 1,
+                  'tirePressure': '2.2',
+                  'tireTemp': '31.5',
+                  'warningType': 0,
+                },
+              ],
+            }),
+          ),
+          session: loggedInSession(),
+        );
+        final tire = await api.fetchTirePressure(testVin);
+        final request = captured.single;
+        expect(request.method, 'GET');
+        expect(request.url.path, '${appPath}app/vehicle/tire/monitoring');
+        expect(request.url.host, 'tapi.zeehoev.com');
+        expect(request.queryParameters, <String, String>{
+          'vinNo': testVin,
+          'timePeriodType': '1',
+        });
+        expectAppSigned(request);
+        expect(tire.front!.pressureBar, 2.2);
+        expect(tire.front!.tempC, 31.5);
+        expect(tire.rear!.pressureBar, 2.6);
+        expect(tire.rear!.tempC, 36);
+      },
+    );
+
+    test('unbound sensors (warningType != 0) expose no readings', () async {
+      final captured = <CapturedRequest>[];
+      final api = makeApi(
+        mockClient(
+          captured,
+          (request) async => okResponse(<String, Object?>{
+            'realTimeData': <Object?>[
+              <String, Object?>{
+                'sensorPosition': 1,
+                'tirePressure': '0',
+                'tireTemp': '0',
+                'warningType': 1,
+              },
+              <String, Object?>{
+                'sensorPosition': 2,
+                'tirePressure': '2.5',
+                'warningType': 0,
+              },
+            ],
+          }),
+        ),
+        session: loggedInSession(),
+      );
+      final tire = await api.fetchTirePressure(testVin);
+      expect(tire.front!.pressureBar, isNull);
+      expect(tire.front!.tempC, isNull);
+      expect(tire.front!.warningType, 1);
+      expect(tire.rear!.pressureBar, 2.5);
+      expect(tire.rear!.tempC, isNull);
+    });
+
+    test('tolerates an empty payload and requires a VIN', () async {
+      final captured = <CapturedRequest>[];
+      final api = makeApi(
+        mockClient(
+          captured,
+          (request) async => okResponse(<String, Object?>{}),
+        ),
+        session: loggedInSession(),
+      );
+      final tire = await api.fetchTirePressure(testVin);
+      expect(tire.front, isNull);
+      expect(tire.rear, isNull);
+      final error = await captureZeehoError(() => api.fetchTirePressure('  '));
+      expect(error, isA<ZeehoConfigurationException>());
+      expect(captured, hasLength(1));
+    });
+  });
+
   group('riding summaries', () {
     test('homeRideInfo parses summary fields and sends vinNo', () async {
       final captured = <CapturedRequest>[];

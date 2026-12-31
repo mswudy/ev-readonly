@@ -1454,3 +1454,265 @@ class ZeehoMonthRide {
   final double? totalDurationMinutes;
   final Map<String, dynamic> raw;
 }
+
+/// Typed subset of `vehicle/widgets/{vinNo}` (the data source used by the
+/// official app's widgets). Field names follow the public ZEEHO reference
+/// implementations; unknown/missing values stay `null`.
+///
+/// `batteryLevel` is deliberately ignored: on this account it is a constant
+/// 100 (battery presence/health flag), not state of charge. SOC comes from
+/// `bmssoc` (or `soc`).
+class ZeehoVehicleWidgets {
+  const ZeehoVehicleWidgets({
+    this.socPercent,
+    this.rangeKm,
+    this.voltageVolts,
+    this.address,
+    this.locationTime,
+    this.latitude,
+    this.longitude,
+    this.batteryPulledOut,
+    this.headLockState,
+    this.vehicleName,
+    this.imageUrl,
+    this.raw = const <String, dynamic>{},
+  });
+
+  factory ZeehoVehicleWidgets.fromMap(Map<String, dynamic> map) {
+    final location = ZeehoParse.toMap(map['location']);
+    final rawSoc = _pickNumber(map, const [
+      'bmssoc',
+      'bmssocStr',
+      'soc',
+    ], min: 0);
+    return ZeehoVehicleWidgets(
+      socPercent: _percentOrNull(rawSoc),
+      rangeKm: _pickNumber(map, const [
+        'hmiRidableMile',
+        'vehicleRidableMile',
+        'ridableMileage',
+      ], min: 0),
+      voltageVolts: _pickNumber(map, const [
+        'voltage',
+        'batteryVoltage',
+        'bmsVoltage',
+        'totalVoltage',
+        'batteryTotalVoltage',
+      ], min: 0),
+      address: ZeehoParse.toText(map['address']),
+      locationTime: location == null
+          ? null
+          : ZeehoParse.toDateTime(
+              _firstPresent(location, const [
+                'locationTime',
+                'time',
+                'updateTime',
+                'gpsTime',
+              ]),
+            ),
+      latitude: location == null
+          ? null
+          : _validLatitude(
+              ZeehoParse.toDouble(location['latitude'] ?? location['lat']),
+            ),
+      longitude: location == null
+          ? null
+          : _validLongitude(
+              ZeehoParse.toDouble(location['longitude'] ?? location['lng']),
+            ),
+      batteryPulledOut: ZeehoParse.toBool(
+        _firstPresent(map, const ['batteryPullOutFlag', 'batteryPullOut']),
+      ),
+      headLockState: ZeehoParse.toText(map['headLockState']),
+      vehicleName: ZeehoParse.toText(
+        _firstPresent(map, const ['vehicleName', 'name']),
+      ),
+      imageUrl: ZeehoParse.toText(
+        _firstPresent(map, const [
+          'vehicleScalePicUrl',
+          'vehiclePicUrl',
+          'vehiclePic3dUrl',
+        ]),
+      ),
+      raw: map,
+    );
+  }
+
+  final double? socPercent;
+  final double? rangeKm;
+  final double? voltageVolts;
+  final String? address;
+  final DateTime? locationTime;
+  final double? latitude;
+  final double? longitude;
+  final bool? batteryPulledOut;
+  final String? headLockState;
+  final String? vehicleName;
+  final String? imageUrl;
+  final Map<String, dynamic> raw;
+}
+
+/// Typed subset of `batteryInfo/{vinNo}` (cloud battery/charging telemetry).
+class ZeehoBatteryInfo {
+  const ZeehoBatteryInfo({
+    this.chargeStateText,
+    this.charging,
+    this.voltageVolts,
+    this.currentAmps,
+    this.batteryTempC,
+    this.socPercent,
+    this.rangeKm,
+    this.powerUseToday,
+    this.powerUseMonth,
+    this.powerChargeMonth,
+    this.chargeCount,
+    this.raw = const <String, dynamic>{},
+  });
+
+  factory ZeehoBatteryInfo.fromMap(Map<String, dynamic> map) {
+    final stateText = ZeehoParse.toText(
+      _firstPresent(map, const ['chargeStateStr', 'chargeState']),
+    );
+    bool? charging;
+    final stateStr = ZeehoParse.toText(map['chargeStateStr']);
+    if (stateStr != null && stateStr.trim().isNotEmpty) {
+      // Match the reference client: the string field is authoritative and
+      // "未充电" means not charging.
+      charging = stateStr.trim() != '未充电';
+    } else {
+      charging = ZeehoParse.toBool(
+        _firstPresent(map, const [
+          'whetherChargeState',
+          'isCharging',
+          'charging',
+        ]),
+      );
+    }
+    final rawSoc = _pickNumber(map, const ['soc', 'bmssoc'], min: 0);
+    return ZeehoBatteryInfo(
+      chargeStateText: stateText,
+      charging: charging,
+      voltageVolts: _pickNumber(map, const [
+        'voltage',
+        'batteryVoltage',
+        'bmsVoltage',
+        'totalVoltage',
+        'batteryTotalVoltage',
+        'batVoltage',
+        'batteryVol',
+      ], min: 0),
+      currentAmps: _pickNumber(map, const [
+        'current',
+        'batteryCurrent',
+        'bmsCurrent',
+        'batteryCur',
+      ]),
+      batteryTempC: _pickNumber(map, const [
+        'batteryTemp',
+        'batTemp',
+        'bmsTemp',
+        'batteryTemperature',
+        'temperature',
+      ]),
+      socPercent: _percentOrNull(rawSoc),
+      rangeKm: _pickNumber(map, const [
+        'hmiRidableMile',
+        'vehicleRidableMile',
+        'ridableMileage',
+        'residualRange',
+      ], min: 0),
+      powerUseToday: _pickNumber(map, const ['powerUseToday']),
+      powerUseMonth: _pickNumber(map, const ['powerUseMonth']),
+      powerChargeMonth: _pickNumber(map, const ['powerChargeMonth']),
+      chargeCount: _pick(map, const ['chargeCount'], ZeehoParse.toInt),
+      raw: map,
+    );
+  }
+
+  final String? chargeStateText;
+  final bool? charging;
+  final double? voltageVolts;
+  final double? currentAmps;
+  final double? batteryTempC;
+  final double? socPercent;
+  final double? rangeKm;
+  final double? powerUseToday;
+  final double? powerUseMonth;
+  final double? powerChargeMonth;
+  final int? chargeCount;
+  final Map<String, dynamic> raw;
+}
+
+double? _percentOrNull(double? value) {
+  if (value == null || value < 0 || value > 100) return null;
+  return value;
+}
+
+/// One TPMS sensor reading. `warningType != 0` means the sensor is not bound
+/// (or warning); pressure/temperature are then withheld, matching the
+/// reference client, which shows "未绑定" for such sensors.
+class ZeehoTireReading {
+  const ZeehoTireReading({this.pressureBar, this.tempC, this.warningType});
+
+  final double? pressureBar;
+  final double? tempC;
+  final int? warningType;
+}
+
+/// Typed subset of `GET app/vehicle/tire/monitoring?vinNo=&timePeriodType=1`.
+/// Front is `sensorPosition == 1`, rear is `sensorPosition == 2`; when the
+/// positions are missing, the first/second entry is used as a fallback.
+class ZeehoTirePressure {
+  const ZeehoTirePressure({
+    this.front,
+    this.rear,
+    this.raw = const <String, dynamic>{},
+  });
+
+  factory ZeehoTirePressure.fromMap(Map<String, dynamic> map) {
+    final list = ZeehoParse.toMapList(
+      map['realTimeData'] ?? map['list'] ?? map['records'],
+    );
+    final byPosition = <int, Map<String, dynamic>>{};
+    for (final item in list) {
+      final position = ZeehoParse.toInt(item['sensorPosition']);
+      if (position != null && position != 0) byPosition[position] = item;
+    }
+    return ZeehoTirePressure(
+      front: _tireReading(
+        byPosition[1] ?? (list.isNotEmpty ? list.first : null),
+      ),
+      rear: _tireReading(byPosition[2] ?? (list.length > 1 ? list[1] : null)),
+      raw: map,
+    );
+  }
+
+  final ZeehoTireReading? front;
+  final ZeehoTireReading? rear;
+  final Map<String, dynamic> raw;
+}
+
+ZeehoTireReading? _tireReading(Map<String, dynamic>? item) {
+  if (item == null) return null;
+  final warning = ZeehoParse.toInt(item['warningType']);
+  if (warning != null && warning != 0) {
+    return ZeehoTireReading(warningType: warning);
+  }
+  final pressure = ZeehoParse.toDouble(item['tirePressure']);
+  final temp = ZeehoParse.toDouble(item['tireTemp']);
+  return ZeehoTireReading(
+    pressureBar: pressure != null && pressure > 0 ? pressure : null,
+    tempC: temp != null && temp > 0 ? temp : null,
+    warningType: warning,
+  );
+}
+
+double? _validLatitude(double? value) {
+  if (value == null || value < -90 || value > 90) return null;
+  return value;
+}
+
+double? _validLongitude(double? value) {
+  if (value == null || value < -180 || value > 180) return null;
+  return value;
+}
