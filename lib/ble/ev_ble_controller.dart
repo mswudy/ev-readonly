@@ -84,6 +84,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   static const String _prefsCtrlId = 'controller_remote_id';
   static const String _prefsCtrlName = 'controller_remote_name';
   static const String _prefsAutoConnect = 'ble_auto_connect';
+  static const String _prefsBmsCapacityAh = 'bms_design_capacity_ah';
   static const String _secureCtrlPassword = 'lingbo_bond_password';
 
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
@@ -92,6 +93,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   bool _disposed = false;
   bool _foreground = true;
   bool _autoConnect = true;
+  double? _lastDesignCapacityAh;
 
   // Scan state.
   bool _isScanning = false;
@@ -143,6 +145,11 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
 
   bool get isScanning => _isScanning;
   bool get autoConnect => _autoConnect;
+
+  /// Design capacity of the Yanyang pack (Ah), remembered from the last live
+  /// BMS reading so the estimated range can still be computed from cloud SOC
+  /// when the phone is not connected to the bike.
+  double? get lastKnownDesignCapacityAh => _lastDesignCapacityAh;
   String? get scanError => _scanError;
   String? get setupError => _setupError;
 
@@ -276,6 +283,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _controllerId = prefs.getString(_prefsCtrlId);
       _controllerName = prefs.getString(_prefsCtrlName);
       _autoConnect = prefs.getBool(_prefsAutoConnect) ?? true;
+      _lastDesignCapacityAh = prefs.getDouble(_prefsBmsCapacityAh);
     } catch (_) {
       // Storage not available (e.g. a pure widget test); keep in-memory state.
     }
@@ -726,6 +734,8 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
           throw StateError('彦阳 B 代数据格式不匹配，请确认板型/固件');
         }
         _bmsReading = reading;
+        final designAh = reading.designCapacityAh;
+        if (designAh != null) _rememberBmsCapacity(designAh);
         _bmsLastLoggedError = null;
         if (!_bmsFirstReadingLogged) {
           _bmsFirstReadingLogged = true;
@@ -1027,6 +1037,21 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   // ---------------------------------------------------------------- helpers
 
   // ------------------------------------------------------------- test diary
+
+  void _rememberBmsCapacity(double capacityAh) {
+    if (!capacityAh.isFinite || capacityAh <= 0) return;
+    final previous = _lastDesignCapacityAh;
+    if (previous != null && (previous - capacityAh).abs() < 0.05) return;
+    _lastDesignCapacityAh = capacityAh;
+    unawaited(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setDouble(_prefsBmsCapacityAh, capacityAh);
+      } catch (_) {
+        // Persisting the estimate input is best effort.
+      }
+    }());
+  }
 
   void _log(String category, String message) {
     TestLog.instance.add(category, message);

@@ -78,7 +78,7 @@ void main() {
   );
 
   testWidgets(
-    'BMS panel shows live battery metrics and cell chart at phone width',
+    'one fused live card shows only the key BMS and controller readings at phone width',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
@@ -87,94 +87,89 @@ void main() {
 
       await tester.pumpWidget(
         _phone(
-          BmsDashboardCard(reading: _bmsReading(), deviceName: 'YY-AE4S-DFE4'),
+          LiveReadingsCard(
+            bms: _bmsReading(),
+            controller: _controllerReading(),
+            bmsName: 'YY-AE4S-DFE4',
+            controllerName: 'LBMC-87078F',
+          ),
         ),
       );
       expect(tester.takeException(), isNull);
 
+      // Both devices share one card, side by side.
+      expect(find.byType(LiveReadingsCard), findsOneWidget);
+      expect(find.text('电池保护板'), findsOneWidget);
+      expect(find.text('控制器'), findsOneWidget);
+      expect(find.text('实时'), findsNWidgets(2));
       expect(find.text('YY-AE4S-DFE4'), findsOneWidget);
-      expect(find.text('更新 14:04:43'), findsOneWidget);
+      expect(find.text('LBMC-87078F'), findsOneWidget);
+
+      // Battery: pack voltage, cell delta, MOS temperature.
       expect(find.text('总电压'), findsOneWidget);
       expect(find.text('78.88 V'), findsOneWidget);
       expect(find.text('压差'), findsOneWidget);
       expect(find.text('2 mV'), findsOneWidget);
-      expect(find.textContaining('压差'), findsOneWidget);
-      expect(find.text('单体电压'), findsOneWidget);
-      expect(find.text('24 串'), findsOneWidget);
       expect(find.text('MOS 温度'), findsOneWidget);
       expect(find.text('18 °C'), findsOneWidget);
-      expect(find.text('健康度 SOH'), findsOneWidget);
-      expect(find.text('97 %'), findsOneWidget);
-      expect(find.text('循环次数'), findsOneWidget);
-      expect(find.text('35 次'), findsOneWidget);
-      expect(find.text('设计 / 剩余容量'), findsOneWidget);
-      expect(find.text('78.0 / 78.0 Ah'), findsOneWidget);
-      expect(find.text('告警字'), findsOneWidget);
-      expect(find.text('无'), findsOneWidget);
-      expect(find.text('单体电压分布'), findsOneWidget);
-      expect(find.text('24 个采样'), findsOneWidget);
-      expect(find.text('最低 3.286 V'), findsOneWidget);
-      expect(find.text('最高 3.288 V'), findsOneWidget);
-      expect(find.text('运行状态'), findsOneWidget);
-      expect(find.text('静置'), findsOneWidget);
-      expect(find.text('电流 0.00 A'), findsOneWidget);
-      expect(find.text('B 代只读解析'), findsOneWidget);
 
-      final tiles = tester.widgetList<MetricTile>(find.byType(MetricTile));
-      final keyLabels = tiles
-          .where((tile) => tile.emphasized)
-          .map((tile) => tile.label)
-          .toList();
-      expect(keyLabels, <String>['总电压', '压差', 'MOS 温度']);
+      // Controller: bus voltage, bus current, phase current, temperature.
+      expect(find.text('母线电压'), findsOneWidget);
+      expect(find.text('78.50 V'), findsOneWidget);
+      expect(find.text('母线电流'), findsOneWidget);
+      expect(find.text('12.30 A'), findsOneWidget);
+      expect(find.text('相电流'), findsOneWidget);
+      expect(find.text('20.0 A'), findsOneWidget);
+      expect(find.text('温度'), findsOneWidget);
+      expect(find.text('35 °C'), findsOneWidget);
+
+      // Secondary details are intentionally not on the dashboard anymore.
+      for (final hidden in <String>[
+        '单体电压分布',
+        '健康度 SOH',
+        '循环次数',
+        '设计 / 剩余容量',
+        '告警字',
+        '运行状态',
+        '2500',
+        'RPM',
+        '电机温度',
+        '挡位',
+        '故障位',
+        '42 °C',
+      ]) {
+        expect(find.text(hidden), findsNothing, reason: hidden);
+      }
     },
   );
 
-  testWidgets('controller panel shows RPM and telemetry at phone width', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+  testWidgets(
+    'fused live card shows dashes and connection state without devices',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(
-      _phone(
-        ControllerDashboardCard(
-          reading: _controllerReading(),
-          deviceName: 'LBMC-87078F',
+      await tester.pumpWidget(
+        _phone(
+          const LiveReadingsCard(
+            bms: null,
+            controller: null,
+            bmsName: 'YY-AE4S-DFE4',
+            controllerName: 'LBMC-87078F',
+            bmsStatus: '连接中',
+            controllerStatus: '未连接',
+          ),
         ),
-      ),
-    );
-    expect(tester.takeException(), isNull);
-
-    expect(find.text('LBMC-87078F'), findsOneWidget);
-    expect(find.text('更新 14:04:43'), findsOneWidget);
-    expect(find.text('2500'), findsOneWidget);
-    expect(find.text('RPM'), findsOneWidget);
-    expect(find.text('电机转速 · 仅显示转速，不做时速换算'), findsOneWidget);
-    expect(find.text('母线电压'), findsOneWidget);
-    expect(find.text('78.50 V'), findsOneWidget);
-    expect(find.text('母线电流'), findsOneWidget);
-    expect(find.text('12.30 A'), findsOneWidget);
-    expect(find.text('相电流'), findsOneWidget);
-    expect(find.text('20.0 A'), findsOneWidget);
-    expect(find.text('推断值'), findsOneWidget);
-    expect(find.text('控制器温度'), findsNothing);
-    expect(find.text('温度'), findsOneWidget);
-    expect(find.text('35 °C'), findsOneWidget);
-    expect(find.text('电机温度'), findsOneWidget);
-    expect(find.text('42 °C'), findsOneWidget);
-    expect(find.text('挡位'), findsOneWidget);
-    expect(find.text('2'), findsOneWidget);
-    expect(find.text('故障位'), findsOneWidget);
-    expect(find.text('无'), findsOneWidget);
-    expect(find.text('只读查询 0x20 / 0x22 · 未写入任何参数'), findsOneWidget);
-
-    final tiles = tester.widgetList<MetricTile>(find.byType(MetricTile));
-    final keyLabels = tiles
-        .where((tile) => tile.emphasized)
-        .map((tile) => tile.label)
-        .toList();
-    expect(keyLabels, <String>['母线电压', '母线电流', '相电流', '温度']);
-  });
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('电池保护板'), findsOneWidget);
+      expect(find.text('控制器'), findsOneWidget);
+      expect(find.text('连接中'), findsOneWidget);
+      expect(find.text('未连接'), findsOneWidget);
+      // 3 BMS rows + 4 controller rows all read "--" until live data arrives.
+      expect(find.text('--'), findsNWidgets(7));
+    },
+  );
 }

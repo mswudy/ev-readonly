@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../ble/ev_ble_controller.dart';
+import '../cloud/range_estimator.dart';
 import '../cloud/zeeho_cloud_controller.dart';
 import '../cloud/zeeho_models.dart';
 import '../protocol/lingbo_protocol.dart';
@@ -10,9 +11,18 @@ import '../protocol/yanyang_protocol.dart';
 import 'app_theme.dart';
 import 'ble_widgets.dart';
 
-/// Unified home dashboard: a round "instrument" hero gauge plus fused data from
-/// the Yanyang BMS, the Lingbo controller and the ZEEHO cloud. All controls
-/// live in the separate Settings tab.
+/// Single-screen dashboard.
+///
+/// Information hierarchy (top to bottom):
+/// 1. a compact round-screen hero: SOC ring, status, power and *estimated*
+///    remaining range (derived from real riding consumption, never from the
+///    cloud's remaining-range figure);
+/// 2. one fused live card: Yanyang BMS on the left, Lingbo controller on the
+///    right — key readings only (voltage / delta / temperature; bus voltage /
+///    bus current / phase current / temperature);
+/// 3. one slim cloud strip: odometer and location.
+///
+/// All controls live in the separate Settings tab.
 class RidePage extends StatefulWidget {
   const RidePage({
     super.key,
@@ -66,33 +76,48 @@ class _RidePageState extends State<RidePage> {
             final widgets = cloud.widgets;
             final battery = cloud.batteryInfo;
 
-            // Fused hero values: live BMS/controller first, then cloud.
             final soc =
                 bms?.socPercent?.toDouble() ??
                 battery?.socPercent ??
                 widgets?.socPercent ??
                 snap?.soc;
-            final rangeKm =
-                battery?.rangeKm ?? widgets?.rangeKm ?? snap?.rangeKm;
-            final voltage =
-                bms?.packVoltageVolts ??
-                controller?.busVoltageVolts ??
-                battery?.voltageVolts ??
-                widgets?.voltageVolts;
-            final current =
-                bms?.currentAmps ??
-                controller?.busCurrentAmps ??
-                battery?.currentAmps;
             final powerW = powerWatts(
               bms: bms,
               controller: controller,
               battery: battery,
             );
-            // The car's own display has no power readout; when live BLE data
-            // is available the hero shows power computed as voltage × current.
+            // The vehicle itself has no power readout; with live BLE data the
+            // hero shows power computed as voltage × current.
             final powerLabel = (bms != null || controller != null)
                 ? '实时功率'
                 : '功率';
+
+            // Estimated remaining range from real riding consumption. The
+            // cloud's "remaining range" figure is deliberately not used.
+            final rangeCapacityAh =
+                bms?.designCapacityAh ?? ble.lastKnownDesignCapacityAh;
+            final rangeVoltage =
+                bms?.packVoltageVolts ??
+                battery?.voltageVolts ??
+                widgets?.voltageVolts ??
+                controller?.busVoltageVolts;
+            final range = estimateRange(
+              socPercent: soc,
+              packVoltageVolts: rangeVoltage,
+              designCapacityAh: rangeCapacityAh,
+              batteryInfo: battery,
+              rideSummary: cloud.rideSummary,
+              monthRide: cloud.monthRide,
+            );
+            final rangeKm = estimatedRangeKmText(range);
+            final rangeHint = range != null
+                ? '按${range.basis}电耗'
+                : rangeCapacityAh == null
+                ? '需连接保护板'
+                : battery == null
+                ? (cloud.isLoggedIn ? '云端无电耗' : '需登录云端')
+                : '骑行数据不足';
+
             final hasCloud =
                 cloud.isLoggedIn &&
                 (snap != null || widgets != null || battery != null);
@@ -127,19 +152,28 @@ class _RidePageState extends State<RidePage> {
               snap: snap,
               widgets: widgets,
             );
+            final bmsStatus = _liveStatus(
+              live: bms != null,
+              wanted: ble.bmsWanted,
+              error: ble.bmsError,
+            );
+            final controllerStatus = _liveStatus(
+              live: controller != null,
+              wanted: ble.controllerWanted,
+              error: ble.controllerError,
+            );
 
             return ListView(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 20),
               children: [
                 _buildHeader(context, subtitle),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 _HeroGaugeCard(
                   soc: soc,
-                  rangeKm: rangeKm,
-                  voltage: voltage,
-                  current: current,
                   powerW: powerW,
                   powerLabel: powerLabel,
+                  rangeText: rangeKm == null ? '--' : '$rangeKm km',
+                  rangeHint: rangeHint,
                   vehicleName: vehicleName,
                   source: source,
                   online: snap?.online,
@@ -147,94 +181,39 @@ class _RidePageState extends State<RidePage> {
                       ? null
                       : statusParts.join('  ·  '),
                 ),
-                if (!hasAnyData) ...[
-                  const SizedBox(height: 16),
-                  _buildGetStartedCard(context),
-                ] else ...[
-                  SectionHeader(
-                    title: '电池与保护板',
-                    trailing: bms != null
-                        ? const SourceBadge(
-                            label: 'BMS 实时',
-                            icon: Icons.bolt_rounded,
-                          )
-                        : null,
+                const SizedBox(height: 12),
+                if (!hasAnyData)
+                  _buildGetStartedCard(context)
+                else ...[
+                  LiveReadingsCard(
+                    bms: bms,
+                    controller: controller,
+                    bmsName: ble.bmsName,
+                    controllerName: ble.controllerName,
+                    bmsStatus: bmsStatus,
+                    controllerStatus: controllerStatus,
                   ),
-                  if (bms != null)
-                    BmsDashboardCard(reading: bms, deviceName: ble.bmsName)
-                  else
-                    _buildMissingRow(
-                      context,
-                      icon: Icons.battery_alert_outlined,
-                      title: '保护板未连接',
-                      subtitle:
-                          ble.bmsError ??
-                          (ble.bmsWanted
-                              ? '正在连接并等待数据…'
-                              : '在「设置」中连接彦阳 BMS 后，这里显示单体电压、温度、SOH 与循环等实时数据。'),
-                      isError: ble.bmsError != null,
-                    ),
-                  SectionHeader(
-                    title: '驱动与控制器',
-                    trailing: controller != null
-                        ? const SourceBadge(
-                            label: '凌博实时',
-                            icon: Icons.bolt_rounded,
-                          )
-                        : null,
+                  const SizedBox(height: 12),
+                  CloudSummaryCard(
+                    loggedIn: cloud.isLoggedIn,
+                    snap: snap,
+                    widgets: widgets,
+                    errors: <String>[
+                      if (cloud.sectionErrors['home'] != null) '车辆快照',
+                      if (cloud.sectionErrors['widgets'] != null) '组件数据',
+                      if (cloud.sectionErrors['battery'] != null) '电池数据',
+                    ],
                   ),
-                  if (controller != null)
-                    ControllerDashboardCard(
-                      reading: controller,
-                      deviceName: ble.controllerName,
-                    )
-                  else
-                    _buildMissingRow(
-                      context,
-                      icon: Icons.speed_rounded,
-                      title: '控制器未连接',
-                      subtitle:
-                          ble.controllerError ??
-                          (ble.controllerWanted
-                              ? '正在连接并等待数据…'
-                              : '在「设置」中选择凌博控制器并连接后，这里会显示 RPM、母线电压与温度。'),
-                      isError: ble.controllerError != null,
-                    ),
-                  SectionHeader(
-                    title: '车辆与极核云端',
-                    trailing: cloud.isLoggedIn
-                        ? const SourceBadge(
-                            label: '极核云端',
-                            icon: Icons.cloud_outlined,
-                            tone: SourceTone.neutral,
-                          )
-                        : null,
-                  ),
-                  if (cloud.isLoggedIn)
-                    _CloudVehicleCard(
-                      snap: snap,
-                      widgets: widgets,
-                      errors: <String>[
-                        if (cloud.sectionErrors['home'] != null) '车辆快照',
-                        if (cloud.sectionErrors['widgets'] != null) '组件数据',
-                        if (cloud.sectionErrors['battery'] != null) '电池数据',
-                      ],
-                    )
-                  else
-                    _buildMissingRow(
-                      context,
-                      icon: Icons.cloud_off_outlined,
-                      title: '极核云端未登录',
-                      subtitle: '在「设置」→「极核云端账号」用手机号登录后，这里会融合显示在线、锁、位置与总里程。',
-                    ),
                 ],
-                const SizedBox(height: 18),
-                Text(
-                  '只读数据 · 蓝牙实时读数与极核云端数据在同一页融合显示',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontSize: 12,
-                    color: scheme.onSurfaceVariant,
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text(
+                    '只读数据 · 预计续航按骑行电耗估算，仅供参考',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontSize: 11.5,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ],
@@ -248,7 +227,7 @@ class _RidePageState extends State<RidePage> {
   Widget _buildHeader(BuildContext context, String subtitle) {
     final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 10, 0, 0),
+      padding: const EdgeInsets.fromLTRB(4, 4, 0, 0),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -259,15 +238,18 @@ class _RidePageState extends State<RidePage> {
                 Text(
                   '车况',
                   style: theme.textTheme.headlineMedium?.copyWith(
-                    fontSize: 34,
+                    fontSize: 30,
                     fontWeight: FontWeight.w800,
-                    letterSpacing: -0.8,
+                    letterSpacing: -0.6,
+                    height: 1.15,
                   ),
                 ),
-                const SizedBox(height: 3),
+                const SizedBox(height: 2),
                 Text(
                   subtitle,
-                  style: theme.textTheme.bodySmall?.copyWith(fontSize: 13),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
                 ),
               ],
             ),
@@ -278,15 +260,16 @@ class _RidePageState extends State<RidePage> {
               onPressed: cloud.isBusy ? null : _refreshCloud,
               style: IconButton.styleFrom(
                 backgroundColor: theme.colorScheme.surface,
-                fixedSize: const Size(42, 42),
+                fixedSize: const Size(38, 38),
+                minimumSize: const Size(38, 38),
               ),
               icon: cloud.isBusy
                   ? const SizedBox(
-                      width: 18,
-                      height: 18,
+                      width: 16,
+                      height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Icon(Icons.refresh_rounded, size: 21),
+                  : const Icon(Icons.refresh_rounded, size: 19),
             ),
         ],
       ),
@@ -303,26 +286,26 @@ class _RidePageState extends State<RidePage> {
           Text('开始使用', style: theme.textTheme.titleLarge),
           const SizedBox(height: 4),
           Text(
-            '连接设备或登录极核云端后，这里会把保护板、控制器与云端数据融合在一起。',
+            '连接设备或登录极核云端后，这里会显示电量、预计续航、保护板与控制器读数。',
             style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
           ),
           const SizedBox(height: 14),
-          _OnboardingStep(
+          const _OnboardingStep(
             number: '1',
             title: '连接并自动重连蓝牙',
             subtitle: '在「设置」中选择彦阳 BMS 与凌博控制器并输入一次 6 位密码；之后打开 App 会自动连接。',
           ),
           const SizedBox(height: 12),
-          _OnboardingStep(
+          const _OnboardingStep(
             number: '2',
             title: '登录极核云端',
             subtitle: '在「设置」→「极核云端账号」短信登录；可设置自动签到与云端数据刷新间隔。',
           ),
           const SizedBox(height: 12),
-          _OnboardingStep(
+          const _OnboardingStep(
             number: '3',
-            title: '一页看全',
-            subtitle: '圆环显示电量与续航；下方依次是保护板单体、控制器 RPM，以及极核云端的里程、位置与数据时间。',
+            title: '一屏看全',
+            subtitle: '上方圆环显示 SOC、实时功率与预计续航；中间并列显示保护板与控制器的实时读数；下方是云端的总里程与位置。',
           ),
           const SizedBox(height: 16),
           if (widget.onOpenSettings != null)
@@ -334,75 +317,19 @@ class _RidePageState extends State<RidePage> {
       ),
     );
   }
-
-  Widget _buildMissingRow(
-    BuildContext context, {
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    bool isError = false,
-  }) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
-      child: Row(
-        children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest,
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, size: 19, color: scheme.onSurfaceVariant),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 16,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontSize: 12.5,
-                    color: isError ? scheme.error : scheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (widget.onOpenSettings != null)
-            TextButton(
-              onPressed: widget.onOpenSettings,
-              child: const Text('设置'),
-            ),
-        ],
-      ),
-    );
-  }
 }
 
 // -----------------------------------------------------------------------------
-// Hero round gauge
+// Compact round-screen hero
 // -----------------------------------------------------------------------------
 
 class _HeroGaugeCard extends StatelessWidget {
   const _HeroGaugeCard({
     required this.soc,
-    required this.rangeKm,
-    required this.voltage,
-    required this.current,
     required this.powerW,
     required this.powerLabel,
+    required this.rangeText,
+    required this.rangeHint,
     required this.vehicleName,
     required this.source,
     required this.online,
@@ -410,11 +337,10 @@ class _HeroGaugeCard extends StatelessWidget {
   });
 
   final double? soc;
-  final double? rangeKm;
-  final double? voltage;
-  final double? current;
   final double? powerW;
   final String powerLabel;
+  final String rangeText;
+  final String rangeHint;
   final String vehicleName;
   final String? source;
   final bool? online;
@@ -426,7 +352,7 @@ class _HeroGaugeCard extends StatelessWidget {
     final ringColor = (soc != null && soc! <= 15) ? kHeroWarning : kHeroAccent;
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(30),
+        borderRadius: BorderRadius.circular(26),
         gradient: const LinearGradient(
           colors: <Color>[kHeroStart, kHeroEnd],
           begin: Alignment.topLeft,
@@ -435,53 +361,47 @@ class _HeroGaugeCard extends StatelessWidget {
         boxShadow: light
             ? <BoxShadow>[
                 BoxShadow(
-                  color: kHeroStart.withValues(alpha: 0.22),
-                  blurRadius: 28,
-                  offset: const Offset(0, 12),
+                  color: kHeroStart.withValues(alpha: 0.18),
+                  blurRadius: 22,
+                  offset: const Offset(0, 10),
                 ),
               ]
             : null,
       ),
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+      padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
       child: Column(
         children: [
           Row(
             children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  color: online == false
+                      ? Colors.white.withValues(alpha: 0.4)
+                      : kHeroAccent,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 7),
               Expanded(
-                child: Row(
-                  children: [
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        color: online == false
-                            ? Colors.white.withValues(alpha: 0.4)
-                            : kHeroAccent,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Flexible(
-                      child: Text(
-                        vehicleName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: kHeroText,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.1,
-                        ),
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  vehicleName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: kHeroText,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.1,
+                  ),
                 ),
               ),
               if (source != null)
                 Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 5,
+                    horizontal: 8,
+                    vertical: 4,
                   ),
                   decoration: BoxDecoration(
                     color: Colors.white.withValues(alpha: 0.10),
@@ -502,7 +422,7 @@ class _HeroGaugeCard extends StatelessWidget {
                         source!,
                         style: const TextStyle(
                           color: kHeroAccent,
-                          fontSize: 11.5,
+                          fontSize: 11,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -512,47 +432,51 @@ class _HeroGaugeCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 8),
-          _RoundGauge(soc: soc, rangeKm: rangeKm, color: ringColor),
-          if (statusLine != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                statusLine!,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: kHeroMuted,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          const SizedBox(height: 16),
-          Container(height: 1, color: Colors.white.withValues(alpha: 0.08)),
-          const SizedBox(height: 14),
           Row(
             children: [
+              _RoundGauge(soc: soc, color: ringColor, size: 118),
+              const SizedBox(width: 16),
               Expanded(
-                child: _HeroMetric(
-                  label: '电压',
-                  value: voltage == null
-                      ? '--'
-                      : '${voltage!.toStringAsFixed(2)} V',
-                ),
-              ),
-              _heroDivider(),
-              Expanded(
-                child: _HeroMetric(
-                  label: '电流',
-                  value: current == null
-                      ? '--'
-                      : '${current!.toStringAsFixed(2)} A',
-                ),
-              ),
-              _heroDivider(),
-              Expanded(
-                child: _HeroMetric(
-                  label: powerLabel,
-                  value: _powerText(powerW),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (statusLine != null) ...[
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          statusLine!,
+                          maxLines: 1,
+                          style: const TextStyle(
+                            color: kHeroMuted,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: _HeroMetric(
+                            label: powerLabel,
+                            value: _powerText(powerW),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _HeroMetric(
+                            label: '预计续航',
+                            value: rangeText,
+                            hint: rangeHint,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -561,69 +485,78 @@ class _HeroGaugeCard extends StatelessWidget {
       ),
     );
   }
-
-  Widget _heroDivider() => Container(
-    width: 1,
-    height: 30,
-    color: Colors.white.withValues(alpha: 0.10),
-  );
 }
 
 class _HeroMetric extends StatelessWidget {
-  const _HeroMetric({required this.label, required this.value});
+  const _HeroMetric({required this.label, required this.value, this.hint});
 
   final String label;
   final String value;
+  final String? hint;
 
   @override
   Widget build(BuildContext context) {
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
           label,
+          maxLines: 1,
           style: const TextStyle(
             color: kHeroMuted,
             fontSize: 11.5,
             fontWeight: FontWeight.w500,
           ),
         ),
-        const SizedBox(height: 3),
+        const SizedBox(height: 2),
         FittedBox(
           fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
           child: Text(
             value,
+            maxLines: 1,
             style: const TextStyle(
               color: kHeroText,
-              fontSize: 17,
-              fontWeight: FontWeight.w700,
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.4,
               fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
             ),
           ),
         ),
+        if (hint != null) ...[
+          const SizedBox(height: 1),
+          Text(
+            hint!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: kHeroMuted,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
       ],
     );
   }
 }
 
 class _RoundGauge extends StatelessWidget {
-  const _RoundGauge({
-    required this.soc,
-    required this.rangeKm,
-    required this.color,
-  });
+  const _RoundGauge({required this.soc, required this.color, this.size = 118});
 
   final double? soc;
-  final double? rangeKm;
   final Color color;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     final progress = soc == null ? 0.0 : soc!.clamp(0, 100) / 100.0;
     final valueText = soc == null ? '--' : '${soc!.round()}';
     return SizedBox(
-      width: 216,
-      height: 216,
+      width: size,
+      height: size,
       child: CustomPaint(
         painter: _GaugePainter(progress: progress, color: color),
         child: Center(
@@ -637,9 +570,9 @@ class _RoundGauge extends StatelessWidget {
                       text: valueText,
                       style: const TextStyle(
                         color: kHeroText,
-                        fontSize: 60,
+                        fontSize: 31,
                         fontWeight: FontWeight.w800,
-                        letterSpacing: -2.0,
+                        letterSpacing: -1.0,
                         height: 1.0,
                         fontFeatures: <FontFeature>[
                           FontFeature.tabularFigures(),
@@ -651,44 +584,22 @@ class _RoundGauge extends StatelessWidget {
                         text: '%',
                         style: TextStyle(
                           color: kHeroMuted,
-                          fontSize: 22,
+                          fontSize: 13,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                   ],
                 ),
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 1),
               const Text(
-                'SOC · 剩余电量',
+                'SOC',
                 style: TextStyle(
                   color: kHeroMuted,
-                  fontSize: 11.5,
+                  fontSize: 9,
                   fontWeight: FontWeight.w600,
-                  letterSpacing: 0.4,
+                  letterSpacing: 0.6,
                 ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: 42,
-                height: 1,
-                color: Colors.white.withValues(alpha: 0.14),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.route_rounded, size: 15, color: color),
-                  const SizedBox(width: 5),
-                  Text(
-                    rangeKm == null ? '续航 --' : '续航 ${_fmt(rangeKm!, 0)} km',
-                    style: const TextStyle(
-                      color: kHeroText,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
               ),
             ],
           ),
@@ -709,10 +620,10 @@ class _GaugePainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = size.width / 2 - 14;
 
-    // Subtle inner disc + fine outer ticks, like a round instrument cluster.
+    // Subtle inner disc + fine outer ticks, like a small round instrument.
     canvas.drawCircle(
       center,
-      radius - 14,
+      radius - 12,
       Paint()..color = Colors.white.withValues(alpha: 0.035),
     );
     final tickPaint = Paint()
@@ -762,7 +673,7 @@ class _GaugePainter extends CustomPainter {
           center + Offset(math.cos(endAngle), math.sin(endAngle)) * radius;
       canvas.drawCircle(
         endpoint,
-        3.2,
+        3.0,
         Paint()..color = Colors.white.withValues(alpha: 0.95),
       );
     }
@@ -774,441 +685,240 @@ class _GaugePainter extends CustomPainter {
 }
 
 // -----------------------------------------------------------------------------
-// Battery / BMS
+// Fused live card: Yanyang BMS + Lingbo controller side by side
 // -----------------------------------------------------------------------------
 
-class BmsDashboardCard extends StatelessWidget {
-  const BmsDashboardCard({super.key, required this.reading, this.deviceName});
+/// One compact card holding the key live readings of both Bluetooth devices.
+///
+/// Left column (Yanyang BMS): pack voltage, cell delta, MOS temperature.
+/// Right column (Lingbo controller): bus voltage, bus current, phase current
+/// (inferred), controller temperature. The remaining details (cell chart, SOH,
+/// cycles, capacities, RPM, motor temperature, gear, fault bits) stay in the
+/// protocol/diagnostics layer and are not repeated on the dashboard.
+class LiveReadingsCard extends StatelessWidget {
+  const LiveReadingsCard({
+    super.key,
+    required this.bms,
+    required this.controller,
+    this.bmsName,
+    this.controllerName,
+    this.bmsStatus,
+    this.controllerStatus,
+  });
 
-  final YanyangBReading reading;
-  final String? deviceName;
+  final YanyangBReading? bms;
+  final LingboRealtimeReading? controller;
+  final String? bmsName;
+  final String? controllerName;
+
+  /// `连接中` when a connection is being attempted but no reading exists yet.
+  /// Ignored (overridden by `实时`) when the corresponding reading is present.
+  final String? bmsStatus;
+  final String? controllerStatus;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final cells = reading.cellVoltages.whereType<double>().toList(
-      growable: false,
-    );
+    final scheme = Theme.of(context).colorScheme;
+    final b = bms;
+    final cells = b == null
+        ? const <double>[]
+        : b.cellVoltages.whereType<double>().toList(growable: false);
+    final deltaMv = cells.length >= 2
+        ? ((cells.reduce(math.max) - cells.reduce(math.min)) * 1000).round()
+        : null;
+    final bmsRows = <({String label, String value})>[
+      (
+        label: '总电压',
+        value: b == null ? '--' : '${b.packVoltageVolts.toStringAsFixed(2)} V',
+      ),
+      (label: '压差', value: deltaMv == null ? '--' : '$deltaMv mV'),
+      (label: 'MOS 温度', value: b == null ? '--' : _tempText(b.mosTemperatureC)),
+    ];
+
+    final c = controller;
+    final controllerRows = <({String label, String value})>[
+      (
+        label: '母线电压',
+        value: c?.busVoltageVolts == null
+            ? '--'
+            : '${c!.busVoltageVolts!.toStringAsFixed(2)} V',
+      ),
+      (
+        label: '母线电流',
+        value: c?.busCurrentAmps == null
+            ? '--'
+            : '${c!.busCurrentAmps!.toStringAsFixed(2)} A',
+      ),
+      (
+        label: '相电流',
+        value: c?.phaseCurrentAmps == null
+            ? '--'
+            : '${c!.phaseCurrentAmps!.toStringAsFixed(1)} A',
+      ),
+      (
+        label: '温度',
+        value: c == null ? '--' : _tempText(c.controllerTemperatureC),
+      ),
+    ];
+
     return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  deviceName ?? '彦阳 BMS',
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 16,
-                  ),
-                ),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: _LiveColumn(
+                title: '电池保护板',
+                status: bms != null ? '实时' : (bmsStatus ?? '未连接'),
+                deviceName: bmsName,
+                rows: bmsRows,
               ),
-              Text(
-                '更新 ${formatClock(reading.updatedAt)}',
-                style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+            ),
+            Container(
+              width: 1,
+              margin: const EdgeInsets.symmetric(horizontal: 12),
+              color: scheme.outlineVariant.withValues(alpha: 0.7),
+            ),
+            Expanded(
+              child: _LiveColumn(
+                title: '控制器',
+                status: controller != null ? '实时' : (controllerStatus ?? '未连接'),
+                deviceName: controllerName,
+                rows: controllerRows,
               ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          // Key readings at a glance: pack voltage, cell delta and MOS temp.
-          Row(
-            children: [
-              Expanded(
-                child: MetricTile(
-                  label: '总电压',
-                  value: '${reading.packVoltageVolts.toStringAsFixed(2)} V',
-                  emphasized: true,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: MetricTile(
-                  label: '压差',
-                  value: cells.length >= 2
-                      ? '${((cells.reduce(math.max) - cells.reduce(math.min)) * 1000).round()} mV'
-                      : '--',
-                  emphasized: true,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: MetricTile(
-                  label: 'MOS 温度',
-                  value: _tempText(reading.mosTemperatureC),
-                  emphasized: true,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final tileWidth = (constraints.maxWidth - 10) / 2;
-              return Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: '单体电压',
-                      value: '${reading.cellCount} 串',
-                      hint: _cellSummary(cells),
-                    ),
-                  ),
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: '健康度 SOH',
-                      value: reading.sohPercent == null
-                          ? '--'
-                          : '${reading.sohPercent} %',
-                    ),
-                  ),
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: '循环次数',
-                      value: reading.cycles == null
-                          ? '--'
-                          : '${reading.cycles} 次',
-                    ),
-                  ),
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: '设计 / 剩余容量',
-                      value:
-                          '${_ahText(reading.designCapacityAh)} / ${_ahText(reading.remainingCapacityAh)} Ah',
-                    ),
-                  ),
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: '告警字',
-                      value: reading.alarmBits == 0
-                          ? '无'
-                          : '0x${reading.alarmBits.toRadixString(16).toUpperCase()}',
-                      valueColor: reading.alarmBits == 0 ? null : scheme.error,
-                    ),
-                  ),
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: '运行状态',
-                      value: reading.operatingStateLabel,
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-          if (cells.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            _CellVoltageChart(cells: cells),
+            ),
           ],
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Text(
-                '电流 ${reading.currentAmps.toStringAsFixed(2)} A',
-                style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
-              ),
-              const Spacer(),
-              Text(
-                'B 代只读解析',
-                style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
-class _CellVoltageChart extends StatelessWidget {
-  const _CellVoltageChart({required this.cells});
+class _LiveColumn extends StatelessWidget {
+  const _LiveColumn({
+    required this.title,
+    required this.status,
+    required this.deviceName,
+    required this.rows,
+  });
 
-  final List<double> cells;
+  final String title;
+  final String status;
+  final String? deviceName;
+  final List<({String label, String value})> rows;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final minV = cells.reduce(math.min);
-    final maxV = cells.reduce(math.max);
-    final range = maxV - minV;
+    final live = status == '实时';
+    final statusColor = live
+        ? scheme.primary
+        : status == '连接中'
+        ? scheme.tertiary
+        : scheme.onSurfaceVariant;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            Text(
-              '单体电压分布',
-              style: theme.textTheme.titleSmall?.copyWith(fontSize: 14),
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: live ? scheme.primary : scheme.outline,
+                shape: BoxShape.circle,
+              ),
             ),
-            const Spacer(),
+            const SizedBox(width: 5),
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13.5,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
             Text(
-              '${cells.length} 个采样',
-              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+              status,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: statusColor,
+                fontWeight: FontWeight.w700,
+                fontSize: 11,
+              ),
             ),
           ],
         ),
-        const SizedBox(height: 10),
-        SizedBox(
-          height: 48,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              for (final v in cells)
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 1),
-                    child: FractionallySizedBox(
-                      alignment: Alignment.bottomCenter,
-                      heightFactor: range <= 0.000001
-                          ? 1.0
-                          : (0.25 + (v - minV) / range * 0.75).clamp(0.25, 1.0),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: v == minV
-                              ? scheme.tertiary
-                              : (v == maxV
-                                    ? scheme.primary
-                                    : scheme.primary.withValues(alpha: 0.45)),
-                          borderRadius: const BorderRadius.vertical(
-                            top: Radius.circular(4),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
+        const SizedBox(height: 1),
+        Text(
+          deviceName ?? '未选择设备',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
         ),
         const SizedBox(height: 6),
-        Row(
-          children: [
-            Text(
-              '最低 ${minV.toStringAsFixed(3)} V',
-              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
-            ),
-            const Spacer(),
-            Text(
-              '最高 ${maxV.toStringAsFixed(3)} V',
-              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-// -----------------------------------------------------------------------------
-// Controller
-// -----------------------------------------------------------------------------
-
-class ControllerDashboardCard extends StatelessWidget {
-  const ControllerDashboardCard({
-    super.key,
-    required this.reading,
-    this.deviceName,
-  });
-
-  final LingboRealtimeReading reading;
-  final String? deviceName;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final fault = reading.faultBits;
-    return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  deviceName ?? '凌博控制器',
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 16,
-                  ),
-                ),
-              ),
-              Text(
-                '更新 ${formatClock(reading.updatedAt)}',
-                style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
+        for (final row in rows)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
             child: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text(
-                  '${reading.rpm}',
-                  style: TextStyle(
-                    fontSize: 54,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -1.5,
-                    height: 1.0,
-                    color: scheme.onSurface,
-                    fontFeatures: const <FontFeature>[
-                      FontFeature.tabularFigures(),
-                    ],
+                  row.label,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontSize: 12.5,
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
-                const SizedBox(width: 7),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 7),
-                  child: Text(
-                    'RPM',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.3,
+                const SizedBox(width: 6),
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      row.value,
+                      maxLines: 1,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 16.5,
+                        height: 1.1,
+                        color: live
+                            ? scheme.onSurface
+                            : scheme.onSurfaceVariant.withValues(alpha: 0.75),
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 2),
-          Text(
-            '电机转速 · 仅显示转速，不做时速换算',
-            style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
-          ),
-          const SizedBox(height: 14),
-          Divider(height: 1, color: scheme.outlineVariant),
-          const SizedBox(height: 14),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final keyWidth = (constraints.maxWidth - 10) / 2;
-              final smallWidth = (constraints.maxWidth - 16) / 3;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Key readings: bus voltage/current, inferred phase current
-                  // and controller temperature.
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      SizedBox(
-                        width: keyWidth,
-                        child: MetricTile(
-                          label: '母线电压',
-                          value: reading.busVoltageVolts == null
-                              ? '--'
-                              : '${reading.busVoltageVolts!.toStringAsFixed(2)} V',
-                          emphasized: true,
-                        ),
-                      ),
-                      SizedBox(
-                        width: keyWidth,
-                        child: MetricTile(
-                          label: '母线电流',
-                          value: reading.busCurrentAmps == null
-                              ? '--'
-                              : '${reading.busCurrentAmps!.toStringAsFixed(2)} A',
-                          emphasized: true,
-                        ),
-                      ),
-                      SizedBox(
-                        width: keyWidth,
-                        child: MetricTile(
-                          label: '相电流',
-                          value: reading.phaseCurrentAmps == null
-                              ? '--'
-                              : '${reading.phaseCurrentAmps!.toStringAsFixed(1)} A',
-                          hint: '推断值',
-                          emphasized: true,
-                        ),
-                      ),
-                      SizedBox(
-                        width: keyWidth,
-                        child: MetricTile(
-                          label: '温度',
-                          value: _tempText(reading.controllerTemperatureC),
-                          hint: '控制器',
-                          emphasized: true,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      SizedBox(
-                        width: smallWidth,
-                        child: MetricTile(
-                          label: '电机温度',
-                          value: _tempText(reading.motorTemperatureC),
-                        ),
-                      ),
-                      SizedBox(
-                        width: smallWidth,
-                        child: MetricTile(
-                          label: '挡位',
-                          value: reading.gear == null
-                              ? '--'
-                              : '${reading.gear}',
-                        ),
-                      ),
-                      SizedBox(
-                        width: smallWidth,
-                        child: MetricTile(
-                          label: '故障位',
-                          value: fault == 0
-                              ? '无'
-                              : '0x${fault.toRadixString(16).toUpperCase()}',
-                          valueColor: fault == 0 ? null : scheme.error,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              );
-            },
-          ),
-          const SizedBox(height: 12),
-          Text(
-            '只读查询 0x20 / 0x22 · 未写入任何参数',
-            style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
-          ),
-        ],
-      ),
+      ],
     );
   }
 }
 
 // -----------------------------------------------------------------------------
-// Cloud vehicle section
+// Slim cloud strip: odometer + location (everything else cloud is either in
+// the hero status line or intentionally dropped from the dashboard)
 // -----------------------------------------------------------------------------
 
-class _CloudVehicleCard extends StatelessWidget {
-  const _CloudVehicleCard({
+class CloudSummaryCard extends StatelessWidget {
+  const CloudSummaryCard({
+    super.key,
+    required this.loggedIn,
     required this.snap,
     required this.widgets,
     required this.errors,
   });
 
+  final bool loggedIn;
   final ZeehoVehicleSnapshot? snap;
   final ZeehoVehicleWidgets? widgets;
   final List<String> errors;
@@ -1217,6 +927,29 @@ class _CloudVehicleCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    if (!loggedIn) {
+      return AppCard(
+        padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
+        child: Row(
+          children: [
+            Icon(
+              Icons.cloud_off_outlined,
+              size: 17,
+              color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '极核云端未登录 · 可在「设置」登录后查看总里程与位置',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     final address = widgets?.address?.trim();
     final hasAddress = address != null && address.isNotEmpty;
     final lat = widgets?.latitude ?? snap?.latitude;
@@ -1228,102 +961,76 @@ class _CloudVehicleCard extends StatelessWidget {
     final mileage = snap?.mileageKm == null
         ? '--'
         : '${_fmt(snap!.mileageKm!, 1)} km';
-    final updated = snap?.updatedAt == null
-        ? '--'
-        : _fmtCloudDateTime(snap!.updatedAt!);
-
-    final rows = <({IconData icon, String label, String value, Color? color})>[
-      (icon: Icons.route_rounded, label: '总里程', value: mileage, color: null),
-      (
-        icon: Icons.location_on_outlined,
-        label: '位置',
-        value: location,
-        color: null,
-      ),
-      (icon: Icons.update_rounded, label: '数据时间', value: updated, color: null),
-    ];
     return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (var i = 0; i < rows.length; i++) ...[
-            if (i > 0)
-              Divider(
-                height: 1,
-                indent: 29,
-                color: scheme.outlineVariant.withValues(alpha: 0.7),
+          Row(
+            children: [
+              Icon(
+                Icons.route_rounded,
+                size: 16,
+                color: scheme.onSurfaceVariant,
               ),
-            _CloudInfoRow(
-              icon: rows[i].icon,
-              label: rows[i].label,
-              value: rows[i].value,
-              valueColor: rows[i].color,
-            ),
-          ],
+              const SizedBox(width: 6),
+              Text(
+                '总里程',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 12,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                mileage,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 14,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Container(width: 1, height: 14, color: scheme.outlineVariant),
+              const SizedBox(width: 12),
+              Icon(
+                Icons.location_on_outlined,
+                size: 16,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '位置',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 12,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  location,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            ],
+          ),
           if (errors.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.only(top: 6),
               child: Text(
                 '部分云端数据读取失败：${errors.join('、')}',
                 style: theme.textTheme.bodySmall?.copyWith(
-                  fontSize: 12,
+                  fontSize: 11.5,
                   color: scheme.error,
                 ),
               ),
             ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CloudInfoRow extends StatelessWidget {
-  const _CloudInfoRow({
-    required this.icon,
-    required this.label,
-    required this.value,
-    this.valueColor,
-  });
-
-  final IconData icon;
-  final String label;
-  final String value;
-  final Color? valueColor;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 11),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 1),
-            child: Icon(icon, size: 19, color: scheme.onSurfaceVariant),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            label,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Text(
-              value,
-              textAlign: TextAlign.right,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-                color: valueColor ?? scheme.onSurface,
-              ),
-            ),
-          ),
         ],
       ),
     );
@@ -1433,16 +1140,26 @@ String _dashboardSubtitle({
   ZeehoVehicleSnapshot? snap,
   ZeehoVehicleWidgets? widgets,
 }) {
-  if (bms != null || controller != null) {
-    final at = bms?.updatedAt ?? controller!.updatedAt;
-    return '实时数据 · 更新 ${formatClock(at)}';
-  }
   if (hasCloud) {
     final at = snap?.updatedAt ?? widgets?.locationTime;
     if (at != null) return '极核云端 · 数据时间 ${_fmtCloudTime(at)}';
     return '极核云端 · 已连接';
   }
+  if (bms != null || controller != null) {
+    final at = bms?.updatedAt ?? controller!.updatedAt;
+    return '实时数据 · 更新 ${formatClock(at)}';
+  }
   return '连接设备或登录极核云端后显示数据';
+}
+
+String _liveStatus({
+  required bool live,
+  required bool wanted,
+  required String? error,
+}) {
+  if (live) return '实时';
+  if (wanted && error == null) return '连接中';
+  return '未连接';
 }
 
 String _fmt(double value, int digits) {
@@ -1456,45 +1173,10 @@ String _tempText(double? value) {
   return '${value.toStringAsFixed(0)} °C';
 }
 
-String _ahText(double? value) {
-  if (value == null) return '--';
-  return value.toStringAsFixed(1);
-}
-
-String _cellSummary(List<double> cells) {
-  if (cells.isEmpty) return '单体不可用';
-  final sorted = [...cells]..sort();
-  final minV = sorted.first;
-  final maxV = sorted.last;
-  // 压差 has its own emphasised tile; the secondary hint only carries the
-  // cell range so the same number is not shown twice in one card.
-  return '${minV.toStringAsFixed(3)}–${maxV.toStringAsFixed(3)} V';
-}
-
-String _fmtCloudDateTime(DateTime time) {
-  final local = time.toLocal();
-  final now = DateTime.now();
-  final sameDay =
-      local.year == now.year &&
-      local.month == now.month &&
-      local.day == now.day;
-  String two(int n) => n.toString().padLeft(2, '0');
-  if (sameDay) return '${two(local.hour)}:${two(local.minute)}';
-  return '${two(local.month)}-${two(local.day)} '
-      '${two(local.hour)}:${two(local.minute)}';
-}
-
 String _fmtCloudTime(DateTime time) {
   final local = time.toLocal();
   String two(int n) => n.toString().padLeft(2, '0');
-  final now = DateTime.now();
-  final sameDay =
-      local.year == now.year &&
-      local.month == now.month &&
-      local.day == now.day;
-  return sameDay
-      ? '${two(local.hour)}:${two(local.minute)}'
-      : '${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
+  return '${two(local.hour)}:${two(local.minute)}';
 }
 
 String? _chargeLabel(String? stateText, bool? charging) {

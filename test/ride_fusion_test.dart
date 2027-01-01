@@ -63,6 +63,17 @@ MockClient _gateway() {
     if (path.endsWith('/signin/count')) {
       return okResponse(<String, Object?>{'count': 5, 'signStatus': 1});
     }
+    if (path.endsWith('/homeRideInfo')) {
+      return okResponse(<String, Object?>{
+        'rideMileageDay': 20,
+        'lastRideMileage': 0.6,
+        'lastRidingTimeUnitMinute': 4,
+        'rideMileageTotal': 6889.1,
+      });
+    }
+    if (path.endsWith('/myRideInfo')) {
+      return okResponse(<String, Object?>{'rideRecordList': <Object?>[]});
+    }
     return http.Response(
       '{"code":"500","message":"unused in this test"}',
       500,
@@ -77,7 +88,7 @@ void main() {
   testWidgets(
     'cloud-only home shows cloud once and keeps the lower cards for live BLE data',
     (tester) async {
-      tester.view.physicalSize = const Size(390, 1700);
+      tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -121,12 +132,25 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(tester.takeException(), isNull);
 
-      // Hero gauge carries the cloud fallback values with a cloud badge.
-      expect(find.text('极核云端'), findsWidgets);
+      // Hero: the cloud fallback values appear once, with a cloud badge.
+      expect(find.text('极核云端'), findsOneWidget);
+      expect(find.text('预计续航'), findsOneWidget);
+      // No BMS capacity has been seen on this phone yet, so the estimate
+      // cannot be computed; the cloud-provided range is never used instead.
+      expect(find.text('需连接保护板'), findsOneWidget);
+      expect(find.textContaining('数据时间'), findsOneWidget);
+      expect(find.textContaining('11 km'), findsNothing);
+      expect(find.textContaining('33 km'), findsNothing);
+      expect(find.textContaining('55 km'), findsNothing);
 
-      // The battery/controller sections belong to the live BLE devices. With
-      // nothing connected they show a missing state, not a second copy of the
-      // cloud battery numbers already shown in the hero.
+      // One fused live card; cloud battery numbers are not repeated below.
+      expect(find.byType(LiveReadingsCard), findsOneWidget);
+      expect(find.text('电池保护板'), findsOneWidget);
+      expect(find.text('控制器'), findsOneWidget);
+      expect(find.text('未连接'), findsNWidgets(2));
+      expect(find.text('总电压'), findsOneWidget);
+      expect(find.text('母线电压'), findsOneWidget);
+      expect(find.text('相电流'), findsOneWidget);
       expect(find.text('云端电池与充电'), findsNothing);
       expect(find.text('电池电量'), findsNothing);
       expect(find.text('充电状态'), findsNothing);
@@ -134,16 +158,86 @@ void main() {
       expect(find.text('今日用电'), findsNothing);
       expect(find.text('本月用电'), findsNothing);
       expect(find.text('充电次数'), findsNothing);
-      expect(find.text('保护板未连接'), findsOneWidget);
-      expect(find.text('控制器未连接'), findsOneWidget);
+      expect(find.text('保护板未连接'), findsNothing);
+      // 7 live rows + the estimated range are all "--" in this state.
+      expect(find.text('--'), findsNWidgets(8));
 
-      // The cloud vehicle card keeps only values not already shown in the
-      // hero's status line (online / lock / charging) or the gauge.
+      // Slim cloud strip keeps only odometer + location.
+      expect(find.byType(CloudSummaryCard), findsOneWidget);
       expect(find.text('总里程'), findsOneWidget);
+      expect(find.text('128.5 km'), findsOneWidget);
       expect(find.text('位置'), findsOneWidget);
-      expect(find.text('数据时间'), findsOneWidget);
+      expect(find.text('测试地址'), findsOneWidget);
       expect(find.text('在线状态'), findsNothing);
       expect(find.text('锁状态'), findsNothing);
+
+      // The whole dashboard, including the footnote, fits without scrolling.
+      expect(
+        find.text('只读数据 · 预计续航按骑行电耗估算，仅供参考').hitTestable(),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'estimated range comes from riding consumption, never the cloud range',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      FlutterSecureStorage.setMockInitialValues(<String, String>{
+        'zeeho_app_id': testAppId,
+        'zeeho_app_secret': testAppSecret,
+        'zeeho_basic': testBasic,
+        'zeeho_token': accessToken,
+        'zeeho_user_id': testUserId,
+      });
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'zeeho_auto_refresh_minutes': 0,
+        // Design capacity remembered from an earlier live BMS connection, so
+        // the estimate can be computed from cloud SOC while away from the bike.
+        'bms_design_capacity_ah': 78.0,
+      });
+      final cloud = ZeehoCloudController(httpClient: _gateway());
+      addTearDown(cloud.dispose);
+      final ble = EvBleController();
+      addTearDown(ble.dispose);
+
+      await cloud.start();
+      for (var i = 0; i < 80; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+        if (cloud.home?.snapshot != null &&
+            cloud.widgets != null &&
+            cloud.batteryInfo != null &&
+            cloud.rideSummary != null) {
+          break;
+        }
+      }
+      expect(cloud.rideSummary?.todayMileageKm, 20);
+      expect(cloud.batteryInfo?.powerUseToday, 1.2);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: RidePage(ble: ble, cloud: cloud),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+      expect(ble.lastKnownDesignCapacityAh, 78.0);
+
+      // Remaining energy = 78 Ah × 64% × 79.14 V ≈ 3.95 kWh.
+      // Today's consumption = 1.2 kWh / 20 km = 0.06 kWh/km.
+      // → 65.8 km, shown floored as 65 km, labelled with today's data.
+      expect(find.text('预计续航'), findsOneWidget);
+      expect(find.text('65 km'), findsOneWidget);
+      expect(find.text('按今日电耗'), findsOneWidget);
+      // The cloud-provided remaining range (55 km in the mock) is ignored.
+      expect(find.textContaining('55 km'), findsNothing);
+      expect(find.textContaining('33 km'), findsNothing);
+      expect(find.textContaining('11 km'), findsNothing);
     },
   );
 }
