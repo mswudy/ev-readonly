@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-feature
         android:name="android.hardware.bluetooth_le"
         android:required="true" />
@@ -22,6 +23,20 @@
         android:label="EV Readonly"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <!-- The car edition never schedules cloud background check-in. The old
+             WorkManager Android plugin is only kept for iOS; disable its
+             auto-initializer so release R8 does not crash at startup trying to
+             instantiate a stripped WorkDatabase implementation. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
         <activity
             android:name=".MainActivity"
             android:exported="true"

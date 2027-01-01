@@ -91,6 +91,22 @@ void main() {
       expect(source, isNot(contains('Platform.isAndroid')));
     });
 
+    test('Android disables the unused WorkManager auto-initializer', () {
+      final manifest = _read('android/app/src/main/AndroidManifest.xml');
+      final compact = manifest.replaceAll(RegExp(r'\s+'), ' ');
+
+      expect(
+        manifest,
+        contains('xmlns:tools="http://schemas.android.com/tools"'),
+      );
+      expect(
+        compact,
+        contains('android:name="androidx.work.WorkManagerInitializer"'),
+      );
+      expect(compact, contains('tools:node="remove"'));
+      expect(compact, contains('androidx.startup.InitializationProvider'));
+    });
+
     test('manifest declares the connected-device keepalive service', () {
       final manifest = _read('android/app/src/main/AndroidManifest.xml');
 
