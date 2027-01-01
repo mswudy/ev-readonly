@@ -339,7 +339,13 @@ class YanyangBReading {
       case 2:
         return '放电';
       default:
-        return '静置/未知';
+        // The run-state bits are not updated reliably on every firmware
+        // (observed: state=unknown while 12-33 A were flowing). Fall back to
+        // the direction of the measured current instead of showing a
+        // misleading "静置".
+        if (currentAmps > 0.5) return '放电';
+        if (currentAmps < -0.5) return '充电';
+        return '静置';
     }
   }
 }

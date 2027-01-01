@@ -66,7 +66,7 @@ void main() {
       expect(find.text('SOC %'), findsOneWidget);
       expect(find.text('78.88'), findsOneWidget);
       expect(find.text('0.00 A'), findsOneWidget);
-      expect(find.text('静置/未知'), findsOneWidget);
+      expect(find.text('静置'), findsOneWidget);
       expect(find.text('24 串'), findsOneWidget);
       expect(find.textContaining('压差 2 mV'), findsOneWidget);
       expect(find.text('18 °C'), findsOneWidget);

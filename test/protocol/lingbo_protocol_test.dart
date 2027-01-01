@@ -69,7 +69,8 @@ void main() {
       _setU16LE(payload, 10, 24);
       _setU16LE(payload, 12, 25);
       _setU32LE(payload, 14, 0x00010002);
-      payload[22] = 2;
+      payload[22] = 0x07; // throttle/status tail byte: must NOT be read as gear
+      payload[23] = 0xF2; // gear lives here, low nibble only
       final frame = LingboFrame(_replyFrame(0x22, payload));
       expect(frame.isReply, isTrue);
       expect(frame.isError, isFalse);
@@ -86,6 +87,46 @@ void main() {
       expect(reading.faultBits, 0x00010002);
       expect(reading.gear, 2);
       expect(reading.payloadLength, 36);
+    });
+
+    test(
+      'reads gear only from payload byte 23 when the frame has the tail',
+      () {
+        final short = List<int>.filled(24, 0);
+        short[22] = 0x0A;
+        short[23] = 0x02;
+        _setU16LE(short, 6, 7900);
+        expect(
+          LingboProtocol.parseRealtimeResponse(
+            LingboFrame(_replyFrame(0x22, short)),
+          )!.gear,
+          isNull,
+        );
+
+        final standard = List<int>.filled(25, 0);
+        standard[22] = 0x0F;
+        standard[23] = 0x05;
+        _setU16LE(standard, 6, 7900);
+        expect(
+          LingboProtocol.parseRealtimeResponse(
+            LingboFrame(_replyFrame(0x22, standard)),
+          )!.gear,
+          5,
+        );
+      },
+    );
+
+    test('keeps negative temperature readings in long frames', () {
+      final payload = List<int>.filled(36, 0);
+      _setU16LE(payload, 6, 7900);
+      _setI16LE(payload, 10, -5);
+      _setI16LE(payload, 12, -10);
+      final reading = LingboProtocol.parseRealtimeResponse(
+        LingboFrame(_replyFrame(0x22, payload)),
+      );
+      expect(reading, isNotNull);
+      expect(reading!.controllerTemperatureC, -5);
+      expect(reading.motorTemperatureC, -10);
     });
 
     test('parses a short frame, keeps reverse RPM in rawRpm, and displays magnitude', () {

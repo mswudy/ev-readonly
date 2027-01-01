@@ -188,6 +188,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   void _onBackground() {
     if (!_foreground) return;
     _foreground = false;
+    _log('lifecycle', 'App 进入后台/锁屏，停止前台采集');
     _scanSub?.cancel();
     _scanSub = null;
     _isScanning = false;
@@ -216,6 +217,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   void _onForeground() {
     if (_foreground) return;
     _foreground = true;
+    _log('lifecycle', 'App 回到前台，自动重连已选设备');
     if (_bmsWanted && _bmsId != null) {
       _restartBms();
     }
@@ -297,15 +299,23 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     );
 
     try {
-      await FlutterBluePlus.startScan(
-        timeout: const Duration(seconds: 15),
-        continuousUpdates: true,
-        androidUsesFineLocation: false,
-      );
-      await FlutterBluePlus.isScanning
-          .where((value) => value == false)
-          .first
-          .timeout(const Duration(seconds: 19));
+      // iOS returns CBManagerStateUnknown briefly after launch; tapping scan
+      // in that window used to fail with "bluetooth must be turned on".
+      final ready = await _waitForBluetoothReady();
+      if (!ready) {
+        _scanError = '蓝牙尚未就绪：请打开系统蓝牙并允许本 App 使用蓝牙后再扫描。';
+        _log('scan', _scanError!);
+      } else {
+        await FlutterBluePlus.startScan(
+          timeout: const Duration(seconds: 15),
+          continuousUpdates: true,
+          androidUsesFineLocation: false,
+        );
+        await FlutterBluePlus.isScanning
+            .where((value) => value == false)
+            .first
+            .timeout(const Duration(seconds: 19));
+      }
     } catch (e) {
       _scanError = '扫描失败：${_friendlyError(e)}';
       _log('scan', _scanError!);
@@ -338,6 +348,21 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
       _notify();
+    }
+  }
+
+  /// Waits (bounded) until the system Bluetooth adapter reports powered-on.
+  Future<bool> _waitForBluetoothReady({
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    try {
+      await FlutterBluePlus.adapterState
+          .where((state) => state == BluetoothAdapterState.on)
+          .first
+          .timeout(timeout);
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -702,16 +727,34 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     if (!ReadOnlyGate.allowsYanyangBmsWrite(request)) {
       throw StateError('已拒绝非白名单彦阳写入帧');
     }
-    final completer = Completer<YanyangResponseFrame>();
-    final pending = _PendingBms(expectedLength, completer);
-    _bmsPending = pending;
-    try {
-      await writeChar.write(request, withoutResponse: false, timeout: 5);
-      return (await completer.future.timeout(const Duration(seconds: 3)))
-          .payload;
-    } finally {
-      if (identical(_bmsPending, pending)) _bmsPending = null;
+    Object? lastError;
+    // One missed notification used to tear down the whole BMS connection and
+    // wait through the reconnect backoff. Retry the same register on the same
+    // connection once before giving up; a late reply to the same register is
+    // still valid data, and other lengths are rejected by the pending filter.
+    for (var attempt = 1; attempt <= 2; attempt++) {
+      if (!_bmsWanted || _disposed) throw StateError('已断开');
+      final completer = Completer<YanyangResponseFrame>();
+      final pending = _PendingBms(expectedLength, completer);
+      _bmsPending = pending;
+      try {
+        await writeChar.write(request, withoutResponse: false, timeout: 5);
+        return (await completer.future.timeout(const Duration(seconds: 3)))
+            .payload;
+      } on TimeoutException catch (e) {
+        lastError = e;
+        if (attempt == 1) {
+          _log(
+            'bms',
+            '查询 0x${register.toRadixString(16).padLeft(4, '0').toUpperCase()} '
+                '超时（3 秒未收到完整回应），保留连接并重试一次',
+          );
+        }
+      } finally {
+        if (identical(_bmsPending, pending)) _bmsPending = null;
+      }
     }
+    throw lastError ?? StateError('彦阳查询失败');
   }
 
   void _onBmsNotification(List<int> value, int session) {
@@ -920,6 +963,10 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _controllerReading = reading;
       if (!_controllerFirstFrameLogged) {
         _controllerFirstFrameLogged = true;
+        final hex = frame.bytes
+            .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
+            .join(' ');
+        _log('controller', '首帧原始字节（${frame.bytes.length} 字节）: $hex');
         _log('controller', '首帧实时数据解析成功（AA55 0x22，RPM=${reading.rpm}）');
       }
       _controllerLastLoggedError = null;

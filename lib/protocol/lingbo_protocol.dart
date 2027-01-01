@@ -77,14 +77,16 @@ class LingboProtocol {
     final currentRaw = _i16LE(payload, 8);
     final current = currentRaw / 50.0;
 
-    final longFrame = payload.length >= 22;
-    final controllerTempRaw = longFrame
-        ? _u16LE(payload, 10)
-        : _i16LE(payload, 10);
-    final motorTempRaw = longFrame ? _u16LE(payload, 12) : _i16LE(payload, 12);
+    // Temperatures are signed 16-bit values in both short and long frames.
+    final controllerTempRaw = _i16LE(payload, 10);
+    final motorTempRaw = _i16LE(payload, 12);
 
     final faultBits = _u32LE(payload, 14);
-    final gear = payload.length >= 23 ? (payload[22] & 0x0F) : null;
+    // Standard 29-byte realtime frame (payload 25 bytes): throttle voltage at
+    // payload 18 (u16), status byte at 20, gear low nibble at payload 23.
+    // Shorter firmware variants may omit the tail; do not guess a gear there.
+    // Reference: Cockpit LingboParser (MIT) field offsets for AA55 0x22.
+    final gear = payload.length >= 25 ? (payload[23] & 0x0F) : null;
 
     double? validTemp(int raw) {
       return raw >= -60 && raw <= 200 ? raw.toDouble() : null;

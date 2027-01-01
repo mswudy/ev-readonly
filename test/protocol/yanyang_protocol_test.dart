@@ -172,7 +172,19 @@ void main() {
         _setU32LE(status, 144, 0);
         final unknown = YanyangProtocol.decodeB(basic: basic, status: status);
         expect(unknown!.currentAmps, closeTo(10.0, 1e-9));
-        expect(unknown.operatingStateLabel, '静置/未知');
+        expect(unknown.operatingStateLabel, '放电');
+
+        _setI32LE(basic, 154, 0);
+        final rest = YanyangProtocol.decodeB(basic: basic, status: status);
+        expect(rest!.currentAmps, closeTo(0.0, 1e-9));
+        expect(rest.operatingStateLabel, '静置');
+
+        _setI32LE(basic, 154, -800);
+        final chargingUnknown = YanyangProtocol.decodeB(
+          basic: basic,
+          status: status,
+        );
+        expect(chargingUnknown!.operatingStateLabel, '充电');
       },
     );
 
