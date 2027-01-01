@@ -56,9 +56,9 @@
 - **记录内容**：App 启动（分节）；每次扫描的开始/结束与最终设备清单（名称、RSSI、广播服务、ID 尾 8 位）；是否发现名称含 `LBMC` 的设备；设为彦阳 BMS / 凌博控制器的选择；连接请求、手动断开；每次连接/读取失败的原因（密码做脱敏，绝不写入密码本体）；BLE 连接成功后的 GATT 服务与特征清单；BMS/控制器“首帧解析成功”；BMS 读数（SOC、总压、电流、状态、单体串数、最低/最高单体、容量、SOH、循环、MOS 温度、告警字）；控制器读数（RPM、母线电压/电流、控制器/电机温度、挡位、故障位）。读数每 2 秒最多写一条，数值不变时最多 15 秒一条；日志最多保留最近 1200 行。
 - **不记录**：凌博连接密码、短信验证码、极核账号 token、手机号、云端消息内容。
 - **查看**：`设备与设置 → 测试记录（诊断）` 可查看、复制全部到剪贴板或清空。日志文件为 App Documents 目录下的 `ev-readonly-test-log.txt`；已开启 Files 文件共享（`UIFileSharingEnabled`、`LSSupportsOpeningDocumentsInPlace`），可在 iPhone“文件”App 的“我的 iPhone > EV Readonly”里找到并分享。
-- **电脑拉取**（手机接电脑时）：
-  `pymobiledevice3 apps pull --documents <已安装的 bundle id> ev-readonly-test-log.txt <本地路径>`
-  （iloader 安装后的 bundle id 带团队后缀，例如 `io.github.mswudy.evreadonly.SB5J36WU6B`；测试记录页也会显示日志文件是否已写入本机）。
+- **电脑拉取**（手机接电脑时，已实测）：
+  `pymobiledevice3 apps pull <已安装的 bundle id> /Documents/ev-readonly-test-log.txt <本地路径>`
+  （iloader 安装后的 bundle id 带团队后缀，例如 `io.github.mswudy.evreadonly.SB5J36WU6B`；pymobiledevice3 11.85.1 上用 `--documents` + 相对路径会报 `OBJECT_NOT_FOUND`，使用上面的完整容器路径即可）。
 
 ## 使用（极核云端）
 
