@@ -1112,9 +1112,8 @@ class CloudSummaryCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   location,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.right,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     fontWeight: FontWeight.w600,
                     fontSize: 13.5,
