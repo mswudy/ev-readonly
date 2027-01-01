@@ -43,4 +43,15 @@ void main() {
     expect(source, contains('_autoConnectOnStart'));
     expect(source, contains('prefs.getBool(_prefsAutoConnect) ?? true'));
   });
+
+  test('loads the remembered Yanyang design capacity on start', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'bms_design_capacity_ah': 78.0,
+    });
+    final ble = EvBleController();
+    addTearDown(ble.dispose);
+    expect(ble.lastKnownDesignCapacityAh, isNull);
+    await ble.start();
+    expect(ble.lastKnownDesignCapacityAh, 78.0);
+  });
 }

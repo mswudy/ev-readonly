@@ -39,6 +39,11 @@ class RidePage extends StatefulWidget {
   State<RidePage> createState() => _RidePageState();
 }
 
+/// Design capacity of this vehicle's Yanyang YY-BCU14 24S150A pack (Ah),
+/// observed in live readings. Only used as a fallback until a live design
+/// capacity is read (which is then remembered in preferences).
+const double kFallbackPackCapacityAh = 78.0;
+
 class _RidePageState extends State<RidePage> {
   EvBleController get ble => widget.ble;
   ZeehoCloudController get cloud => widget.cloud;
@@ -95,7 +100,9 @@ class _RidePageState extends State<RidePage> {
             // Estimated remaining range from real riding consumption. The
             // cloud's "remaining range" figure is deliberately not used.
             final rangeCapacityAh =
-                bms?.designCapacityAh ?? ble.lastKnownDesignCapacityAh;
+                bms?.designCapacityAh ??
+                ble.lastKnownDesignCapacityAh ??
+                kFallbackPackCapacityAh;
             final rangeVoltage =
                 bms?.packVoltageVolts ??
                 battery?.voltageVolts ??
@@ -112,8 +119,8 @@ class _RidePageState extends State<RidePage> {
             final rangeKm = estimatedRangeKmText(range);
             final rangeHint = range != null
                 ? '按${range.basis}电耗'
-                : rangeCapacityAh == null
-                ? '需连接保护板'
+                : soc == null || rangeVoltage == null
+                ? '数据不足'
                 : battery == null
                 ? (cloud.isLoggedIn ? '云端无电耗' : '需登录云端')
                 : '骑行数据不足';

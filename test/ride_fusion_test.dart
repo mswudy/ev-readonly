@@ -17,7 +17,7 @@ const String _vin = 'TESTVIN0000000001';
 /// Minimal cloud gateway: vehicle snapshot, widgets and battery info only.
 /// Every other account endpoint fails, which the controller must isolate
 /// without hiding the vehicle/battery data.
-MockClient _gateway() {
+MockClient _gateway({bool withRideData = false}) {
   return MockClient((request) async {
     final path = request.url.path;
     if (path.endsWith('/vehicle/list')) {
@@ -63,7 +63,7 @@ MockClient _gateway() {
     if (path.endsWith('/signin/count')) {
       return okResponse(<String, Object?>{'count': 5, 'signStatus': 1});
     }
-    if (path.endsWith('/homeRideInfo')) {
+    if (withRideData && path.endsWith('/homeRideInfo')) {
       return okResponse(<String, Object?>{
         'rideMileageDay': 20,
         'lastRideMileage': 0.6,
@@ -71,7 +71,7 @@ MockClient _gateway() {
         'rideMileageTotal': 6889.1,
       });
     }
-    if (path.endsWith('/myRideInfo')) {
+    if (withRideData && path.endsWith('/myRideInfo')) {
       return okResponse(<String, Object?>{'rideRecordList': <Object?>[]});
     }
     return http.Response(
@@ -135,9 +135,10 @@ void main() {
       // Hero: the cloud fallback values appear once, with a cloud badge.
       expect(find.text('极核云端'), findsOneWidget);
       expect(find.text('预计续航'), findsOneWidget);
-      // No BMS capacity has been seen on this phone yet, so the estimate
-      // cannot be computed; the cloud-provided range is never used instead.
-      expect(find.text('需连接保护板'), findsOneWidget);
+      // The mock has no riding history (the ride endpoints are not handled by
+      // this gateway), so no estimate is possible and the cloud-provided
+      // range is never used instead.
+      expect(find.text('骑行数据不足'), findsOneWidget);
       expect(find.textContaining('数据时间'), findsOneWidget);
       expect(find.textContaining('11 km'), findsNothing);
       expect(find.textContaining('33 km'), findsNothing);
@@ -180,7 +181,7 @@ void main() {
   );
 
   testWidgets(
-    'estimated range comes from riding consumption, never the cloud range',
+    'estimated range comes from riding consumption, using the known 78 Ah pack when no capacity was saved',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
@@ -196,11 +197,10 @@ void main() {
       });
       SharedPreferences.setMockInitialValues(<String, Object>{
         'zeeho_auto_refresh_minutes': 0,
-        // Design capacity remembered from an earlier live BMS connection, so
-        // the estimate can be computed from cloud SOC while away from the bike.
-        'bms_design_capacity_ah': 78.0,
       });
-      final cloud = ZeehoCloudController(httpClient: _gateway());
+      final cloud = ZeehoCloudController(
+        httpClient: _gateway(withRideData: true),
+      );
       addTearDown(cloud.dispose);
       final ble = EvBleController();
       addTearDown(ble.dispose);
@@ -226,7 +226,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 300));
       expect(tester.takeException(), isNull);
-      expect(ble.lastKnownDesignCapacityAh, 78.0);
+      expect(ble.lastKnownDesignCapacityAh, isNull);
 
       // Remaining energy = 78 Ah × 64% × 79.14 V ≈ 3.95 kWh.
       // Today's consumption = 1.2 kWh / 20 km = 0.06 kWh/km.
