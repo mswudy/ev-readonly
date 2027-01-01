@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
@@ -751,13 +752,25 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     final device = BluetoothDevice.fromId(id);
     _bmsDevice = device;
     StreamSubscription<List<int>>? notifySub;
+    final android = Platform.isAndroid;
     try {
+      _log('bms', '开始连接（15 秒超时${android ? '；安卓：先建链，再申请高优先级连接与 MTU' : ''}）');
       await device.connect(
         license: License.nonprofit,
         timeout: const Duration(seconds: 15),
-        mtu: 247,
+        // On Android the BMS link is tuned after connecting: ask for a
+        // high-priority (shorter interval) connection first, then request the
+        // MTU on a best-effort basis. Doing the MTU exchange only after the
+        // priority request gives the weak BMS path more connection events
+        // before its first long GATT operation.
+        mtu: android ? null : 247,
       );
+      _log('bms', 'connect 返回（已连接=${device.isConnected}，MTU=${device.mtuNow}）');
       if (!_canRunBms(session)) return;
+      if (android) {
+        await _tuneAndroidBmsLink(device);
+        if (!_canRunBms(session)) return;
+      }
 
       final services = await device.discoverServices();
       _log('bms', 'BLE 已连接；GATT 服务：${_describeServices(services)}');
@@ -777,6 +790,12 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       await notify.setNotifyValue(true);
       if (!_canRunBms(session)) return;
       _log('bms', '已找到 FFE0/FFE1/FFE2；订阅通知并开始只读 FC03 查询');
+      _log(
+        'bms',
+        '链路参数：MTU=${device.mtuNow}；'
+            'FFE1 通知=${notify.properties.notify}/指示=${notify.properties.indicate}；'
+            'FFE2 写=${write.properties.write}/无响应写=${write.properties.writeWithoutResponse}',
+      );
       _bmsPhase = LinkPhase.connected;
       _notify();
 
@@ -882,6 +901,31 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     throw lastError ?? StateError('彦阳查询失败');
+  }
+
+  /// Android-only BMS link tuning.
+  ///
+  /// The Yanyang BMS is the weaker of the two radios in the field. On Android
+  /// its GATT round trips were slow and the link dropped with 133 GATT_ERROR
+  /// after a few seconds. Requesting a high-priority connection (shorter
+  /// connection interval) gives the link more attempts per second, and the
+  /// MTU is requested best-effort: if it fails the default 23-byte MTU still
+  /// works because notifications are reassembled by [_bmsAssembler].
+  Future<void> _tuneAndroidBmsLink(BluetoothDevice device) async {
+    try {
+      await device.requestConnectionPriority(
+        connectionPriorityRequest: ConnectionPriority.high,
+      );
+      _log('bms', '已请求高优先级连接（更短连接间隔），当前 MTU=${device.mtuNow}');
+    } catch (e) {
+      _log('bms', '请求高优先级连接失败：${_friendlyError(e)}');
+    }
+    try {
+      final mtu = await device.requestMtu(247, timeout: 8);
+      _log('bms', 'MTU 请求完成：$mtu（当前 MTU=${device.mtuNow}）');
+    } catch (e) {
+      _log('bms', 'MTU 请求失败（继续使用当前 MTU=${device.mtuNow}）：${_friendlyError(e)}');
+    }
   }
 
   void _onBmsNotification(List<int> value, int session) {
@@ -1002,7 +1046,10 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         timeout: const Duration(seconds: 15),
         mtu: 247,
       );
-      _log('controller', 'connect 返回（已连接=${device.isConnected}），开始发现 GATT 服务');
+      _log(
+        'controller',
+        'connect 返回（已连接=${device.isConnected}，MTU=${device.mtuNow}），开始发现 GATT 服务',
+      );
       if (!_canRunController(session)) return;
 
       final services = await device.discoverServices();
