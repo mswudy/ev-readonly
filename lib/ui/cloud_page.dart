@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../cloud/cloud_raw_fields.dart';
 import '../cloud/zeeho_cloud_controller.dart';
 import '../cloud/zeeho_models.dart';
+import 'launch_diagnostics.dart';
 
 class CloudPage extends StatefulWidget {
   const CloudPage({super.key, required this.cloud});
@@ -19,6 +20,7 @@ class _CloudPageState extends State<CloudPage> {
   final TextEditingController _basic = TextEditingController();
   final TextEditingController _phone = TextEditingController();
   final TextEditingController _code = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
   bool _showCredentials = false;
 
   ZeehoCloudController get cloud => widget.cloud;
@@ -27,7 +29,37 @@ class _CloudPageState extends State<CloudPage> {
   void initState() {
     super.initState();
     cloud.start();
+    _applyDiagnosticScroll();
     if (cloud.phone != null) _phone.text = cloud.phone!;
+  }
+
+  /// QA-only: a launch with `-evCloudScroll <px>` lands part-way down the
+  /// cloud page so on-device checks can inspect cards below the fold without
+  /// touch input. Plain launches never wait here.
+  Future<void> _applyDiagnosticScroll() async {
+    try {
+      final args = await diagnosticsChannel.invokeListMethod<String>(
+        'launchArguments',
+      );
+      if (args == null) return;
+      final offset = cloudScrollOffsetFromArguments(args);
+      if (offset <= 0 || !mounted) return;
+      // Data arrives asynchronously; wait (bounded to 10 s) until the list is
+      // long enough to reach the requested offset, then jump once.
+      for (var i = 0; i < 40 && mounted; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (!mounted || !_scrollController.hasClients) continue;
+        final maxExtent = _scrollController.position.maxScrollExtent;
+        if (maxExtent >= offset || i == 39) {
+          _scrollController.jumpTo(
+            offset > maxExtent ? maxExtent : offset.toDouble(),
+          );
+          return;
+        }
+      }
+    } catch (_) {
+      // No native diagnostics channel (tests / non-iOS): stay at the top.
+    }
   }
 
   @override
@@ -37,6 +69,7 @@ class _CloudPageState extends State<CloudPage> {
     _basic.dispose();
     _phone.dispose();
     _code.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -162,6 +195,7 @@ class _CloudPageState extends State<CloudPage> {
             );
 
             return ListView(
+              controller: _scrollController,
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
               children: children,
             );

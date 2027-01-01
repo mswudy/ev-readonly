@@ -1,45 +1,13 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 
 import '../ble/ev_ble_controller.dart';
 import '../cloud/zeeho_cloud_controller.dart';
 import 'cloud_fallback.dart';
 import 'cloud_page.dart';
+import 'launch_diagnostics.dart';
 import 'ride_page.dart';
 
-/// Native diagnostics channel (iOS AppDelegate) exposing read-only process
-/// launch arguments. Used only to pick the initial tab for QA launches.
-const MethodChannel diagnosticsChannel = MethodChannel(
-  'evreadonly/diagnostics',
-);
-
-/// Resolves the initial bottom-navigation tab from process launch arguments.
-/// Defaults to the BLE ride tab; a QA/diagnostic launch can open the cloud tab
-/// directly with `-evStartTab cloud` (or `-evStartTab=cloud` /
-/// `--ev-start-tab=1`), e.g.
-/// `pymobiledevice3 developer dvt launch "<bundle id> -evStartTab cloud"`.
-/// This only chooses which tab is shown first; it grants no extra capability.
-///
-/// Note: iOS ignores host environment variables (Dart's `Platform.environment`
-/// is empty there), so iOS passes the read-only process arguments through
-/// [diagnosticsChannel] instead.
-int initialHomeTabFromArguments(List<String> arguments) {
-  for (var i = 0; i < arguments.length; i++) {
-    final arg = arguments[i].trim();
-    String? value;
-    if (arg == '-evStartTab' || arg == '--ev-start-tab') {
-      if (i + 1 < arguments.length) value = arguments[i + 1];
-    } else if (arg.startsWith('-evStartTab=')) {
-      value = arg.substring('-evStartTab='.length);
-    } else if (arg.startsWith('--ev-start-tab=')) {
-      value = arg.substring('--ev-start-tab='.length);
-    }
-    final normalized = value?.trim().toLowerCase();
-    if (normalized == 'cloud' || normalized == '1') return 1;
-    if (normalized == 'ride' || normalized == '0') return 0;
-  }
-  return 0;
-}
+export 'launch_diagnostics.dart' show initialHomeTabFromArguments;
 
 /// Root shell with two destinations: foreground BLE riding data and the ZEEHO
 /// cloud snapshot/account area. BLE and cloud controllers have independent

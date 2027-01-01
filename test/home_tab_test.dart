@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:evreadonly/ble/ev_ble_controller.dart';
 import 'package:evreadonly/main.dart';
-import 'package:evreadonly/ui/home_page.dart';
+import 'package:evreadonly/ui/launch_diagnostics.dart';
 
 const MethodChannel _diagnostics = MethodChannel('evreadonly/diagnostics');
 
@@ -99,18 +99,73 @@ void main() {
       await tester.pumpWidget(EvReadonlyApp(ble: EvBleController()));
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('连接极核账号'), findsNothing);
-      expect(find.text('扫描附近蓝牙'), findsOneWidget);
+      expect(find.text('开始骑行采集'), findsOneWidget);
+      expect(find.text('扫描附近蓝牙'), findsNothing);
+    });
+  });
+
+  group('cloud QA scroll offset', () {
+    test('absent or invalid offsets stay at the top', () {
+      expect(cloudScrollOffsetFromArguments(const <String>[]), 0);
+      expect(cloudScrollOffsetFromArguments(const <String>['Runner']), 0);
+      expect(
+        cloudScrollOffsetFromArguments(const <String>[
+          'Runner',
+          '-evCloudScroll',
+          'abc',
+        ]),
+        0,
+      );
+      expect(
+        cloudScrollOffsetFromArguments(const <String>[
+          'Runner',
+          '-evCloudScroll',
+          '-5',
+        ]),
+        0,
+      );
+    });
+
+    test('explicit positive offsets are parsed and clamped', () {
+      expect(
+        cloudScrollOffsetFromArguments(const <String>[
+          'Runner',
+          '-evCloudScroll',
+          '700',
+        ]),
+        700,
+      );
+      expect(
+        cloudScrollOffsetFromArguments(const <String>[
+          'Runner',
+          '-evCloudScroll=850',
+        ]),
+        850,
+      );
+      expect(
+        cloudScrollOffsetFromArguments(const <String>[
+          'Runner',
+          '--ev-cloud-scroll',
+          '99999',
+        ]),
+        4000,
+      );
     });
   });
 
   test('iOS AppDelegate exposes process launch arguments to Dart', () {
     final delegate = File('ios/Runner/AppDelegate.swift').readAsStringSync();
-    final source = File('lib/ui/home_page.dart').readAsStringSync();
+    final source = File('lib/ui/launch_diagnostics.dart').readAsStringSync();
+    final home = File('lib/ui/home_page.dart').readAsStringSync();
+    final cloud = File('lib/ui/cloud_page.dart').readAsStringSync();
     expect(delegate, contains('"evreadonly/diagnostics"'));
     expect(delegate, contains('"launchArguments"'));
     expect(delegate, contains('ProcessInfo.processInfo.arguments'));
     expect(delegate, contains('engineBridge.applicationRegistrar.messenger()'));
     expect(source, contains("MethodChannel(\n  'evreadonly/diagnostics',\n)"));
-    expect(source, contains('invokeListMethod<String>'));
+    expect(source, contains('initialHomeTabFromArguments'));
+    expect(source, contains('cloudScrollOffsetFromArguments'));
+    expect(home, contains('diagnosticsChannel.invokeListMethod<String>'));
+    expect(cloud, contains('cloudScrollOffsetFromArguments'));
   });
 }

@@ -1,7 +1,15 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../ble/ev_ble_controller.dart';
+import '../protocol/lingbo_protocol.dart';
+import '../protocol/yanyang_protocol.dart';
+import 'ble_widgets.dart';
+import 'device_settings_page.dart';
 
+/// Home tab: a data-first dashboard. Device selection, scanning, password and
+/// connect/disconnect actions live in [DeviceSettingsPage] (gear icon).
 class RidePage extends StatefulWidget {
   const RidePage({super.key, required this.ble});
 
@@ -12,28 +20,18 @@ class RidePage extends StatefulWidget {
 }
 
 class _RidePageState extends State<RidePage> {
-  final TextEditingController _passwordController = TextEditingController();
+  EvBleController get ble => widget.ble;
 
   @override
   void initState() {
     super.initState();
-    widget.ble.start();
+    ble.start();
   }
 
-  @override
-  void dispose() {
-    _passwordController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _connect() async {
-    final input = _passwordController.text.trim();
-    if (input.isNotEmpty) {
-      final accepted = await widget.ble.setControllerPassword(input);
-      if (!accepted) return;
-      _passwordController.clear();
-    }
-    await widget.ble.connectSelected();
+  Future<void> _openSettings() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => DeviceSettingsPage(ble: ble)),
+    );
   }
 
   @override
@@ -45,49 +43,55 @@ class _RidePageState extends State<RidePage> {
         title: const Text('EV Readonly'),
         actions: [
           IconButton(
-            tooltip: '断开并清空读数',
-            onPressed: widget.ble.isScanning ? null : widget.ble.disconnect,
-            icon: const Icon(Icons.link_off),
+            tooltip: '设备与设置',
+            onPressed: _openSettings,
+            icon: const Icon(Icons.settings_outlined),
           ),
         ],
       ),
       body: SafeArea(
         child: AnimatedBuilder(
-          animation: widget.ble,
+          animation: ble,
           builder: (context, _) {
-            final ble = widget.ble;
+            final bmsOnline =
+                ble.bmsPhase == LinkPhase.active ||
+                ble.bmsPhase == LinkPhase.connected;
+            final controllerOnline =
+                ble.controllerPhase == LinkPhase.active ||
+                ble.controllerPhase == LinkPhase.connected;
+            final bmsReading = bmsOnline ? ble.bmsReading : null;
+            final controllerReading = controllerOnline
+                ? ble.controllerReading
+                : null;
+            final showBms = bmsReading != null;
+            final showController = controllerReading != null;
             return ListView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
               children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: colors.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(Icons.info_outline, size: 20, color: colors.primary),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '骑行时前台采集，锁屏即停止、回前台自动重连。车辆与控制器只读。',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                _buildSetupCard(context, ble),
-                const SizedBox(height: 12),
-                _buildBmsCard(context, ble),
-                const SizedBox(height: 12),
-                _buildControllerCard(context, ble),
+                if (!showBms && !showController)
+                  _buildWelcomeCard(context)
+                else ...[
+                  _buildLiveStrip(context),
+                  const SizedBox(height: 12),
+                  if (showBms)
+                    _BmsDashboardCard(
+                      reading: bmsReading,
+                      deviceName: ble.bmsName,
+                    )
+                  else
+                    _buildOfflineRow(context, isBms: true),
+                  const SizedBox(height: 12),
+                  if (showController)
+                    _ControllerDashboardCard(
+                      reading: controllerReading,
+                      deviceName: ble.controllerName,
+                    )
+                  else
+                    _buildOfflineRow(context, isBms: false),
+                ],
                 const SizedBox(height: 16),
                 Text(
-                  '只读模式：只发送白名单查询帧；凌博加密连接仅发送 AT+BOND 认证。',
+                  '只读采集 · 数据来自车旁蓝牙 · 极核云端数据在“极核云端”标签',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: colors.onSurfaceVariant,
@@ -101,163 +105,396 @@ class _RidePageState extends State<RidePage> {
     );
   }
 
-  Widget _buildSetupCard(BuildContext context, EvBleController ble) {
+  Widget _buildWelcomeCard(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final linked = ble.bmsWanted || ble.controllerWanted;
-    final results = ble.scanResults;
+    final hasSelection = ble.bmsName != null || ble.controllerName != null;
+    final title = linked ? '正在连接设备…' : (hasSelection ? '设备未连接' : '开始骑行采集');
+    final subtitle = linked
+        ? '正在与已选设备建立蓝牙连接，读数到达后会自动显示在这里。'
+        : '在设置里选择并连接彦阳 BMS 与凌博控制器，实时读数会显示在这里。';
     return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(20),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('设备', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 10),
-            _DeviceSelectionRow(
-              label: '彦阳 BMS',
-              detail: 'YY-AE4S-DFE4 候选 · FFE0/FFE1/FFE2',
-              name: ble.bmsName,
-              phase: ble.bmsPhase,
-            ),
-            const SizedBox(height: 6),
-            _DeviceSelectionRow(
-              label: '凌博控制器',
-              detail: 'LBMC-87078F 候选 · FFF0/FFC0',
-              name: ble.controllerName,
-              phase: ble.controllerPhase,
-            ),
-            const SizedBox(height: 10),
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: ble.isScanning
-                        ? ble.stopScan
-                        : linked
-                        ? null
-                        : ble.startScan,
-                    icon: ble.isScanning
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.bluetooth_searching),
-                    label: Text(ble.isScanning ? '停止扫描' : '扫描附近蓝牙'),
+                Container(
+                  padding: const EdgeInsets.all(11),
+                  decoration: BoxDecoration(
+                    color: colors.primaryContainer,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.two_wheeler,
+                    color: colors.onPrimaryContainer,
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 12),
                 Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: linked ? null : _connect,
-                    icon: const Icon(Icons.link),
-                    label: const Text('连接已选设备'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        subtitle,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                          height: 1.4,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
             if (linked) ...[
-              const SizedBox(height: 6),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  '连接中/已连接；要重新扫描或改选设备，请先点右上角断开。',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
+              const SizedBox(height: 14),
+              const LinearProgressIndicator(),
+            ],
+            const SizedBox(height: 18),
+            _BleStatusLine(
+              label: '彦阳 BMS',
+              name: ble.bmsName,
+              phase: ble.bmsPhase,
+              error: ble.bmsError,
+            ),
+            const SizedBox(height: 10),
+            _BleStatusLine(
+              label: '凌博控制器',
+              name: ble.controllerName,
+              phase: ble.controllerPhase,
+              error: ble.controllerError,
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _openSettings,
+                icon: const Icon(Icons.settings_outlined),
+                label: Text(linked ? '查看连接状态' : '打开设备设置'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLiveStrip(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.sensors, size: 18, color: colors.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '前台实时读取 · 锁屏即停止 · 回前台自动重连',
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOfflineRow(BuildContext context, {required bool isBms}) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final name = isBms ? ble.bmsName : ble.controllerName;
+    final phase = isBms ? ble.bmsPhase : ble.controllerPhase;
+    final error = isBms ? ble.bmsError : ble.controllerError;
+    final wanted = isBms ? ble.bmsWanted : ble.controllerWanted;
+    final hint = error ?? (wanted ? '正在连接并等待数据…' : '未连接');
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 6, 12),
+        child: Row(
+          children: [
+            Icon(
+              isBms ? Icons.battery_charging_full : Icons.speed,
+              color: colors.onSurfaceVariant,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          isBms ? '彦阳 BMS' : '凌博控制器',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      LinkPhaseBadge(phase: phase),
+                    ],
                   ),
+                  const SizedBox(height: 3),
+                  Text(
+                    name == null ? '未选择设备 · $hint' : '$name · $hint',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: error != null
+                          ? colors.error
+                          : colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            TextButton(onPressed: _openSettings, child: const Text('设置')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BleStatusLine extends StatelessWidget {
+  const _BleStatusLine({
+    required this.label,
+    required this.name,
+    required this.phase,
+    required this.error,
+  });
+
+  final String label;
+  final String? name;
+  final LinkPhase phase;
+  final String? error;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                name == null ? '$label · 未选择' : '$label · $name',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-            ],
-            if (ble.setupError != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                ble.setupError!,
-                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
-              ),
-            ],
-            if (ble.scanError != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                ble.scanError!,
-                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
-              ),
-            ],
-            if (ble.isScanning && results.isEmpty) ...[
-              const SizedBox(height: 10),
-              Text(
-                '正在扫描…请确认手机蓝牙已打开，并让车/保护板处于唤醒状态。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ],
-            if (results.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Divider(height: 1),
-              for (final device in results)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: Text(device.name),
-                  subtitle: Text(
-                    'RSSI ${device.rssi} dBm'
-                    '${device.services.isEmpty ? '' : ' · 服务 ${device.services.take(3).join('/')}'}'
-                    ' · ${_shortId(device.id)}',
-                  ),
-                  trailing: PopupMenuButton<String>(
-                    tooltip: '选择角色',
-                    onSelected: (role) async {
-                      if (role == 'bms') {
-                        await ble.selectBms(device);
-                      } else if (role == 'controller') {
-                        await ble.selectController(device);
-                      }
-                    },
-                    itemBuilder: (context) => const [
-                      PopupMenuItem(value: 'bms', child: Text('设为彦阳 BMS')),
-                      PopupMenuItem(
-                        value: 'controller',
-                        child: Text('设为凌博控制器'),
+            ),
+            const SizedBox(width: 8),
+            LinkPhaseBadge(phase: phase),
+          ],
+        ),
+        if (error != null) ...[
+          const SizedBox(height: 3),
+          Text(
+            error!,
+            style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Dashboard cards
+// -----------------------------------------------------------------------------
+
+class _BmsDashboardCard extends StatelessWidget {
+  const _BmsDashboardCard({required this.reading, this.deviceName});
+
+  final YanyangBReading reading;
+  final String? deviceName;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final cells = reading.cellVoltages.whereType<double>().toList(
+      growable: false,
+    );
+    return Card(
+      elevation: 0,
+      color: colors.surfaceContainerLow,
+      shape: _cardShape(colors),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _DashHeader(
+              icon: Icons.battery_charging_full,
+              title: '彦阳 BMS',
+              subtitle: deviceName == null
+                  ? 'B 代只读解析 · ${reading.cellCount} 串'
+                  : '$deviceName · ${reading.cellCount} 串',
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                _SocRing(soc: reading.socPercent),
+                const SizedBox(width: 18),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '总电压',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            reading.packVoltageVolts.toStringAsFixed(2),
+                            style: theme.textTheme.displaySmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              height: 1.0,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Text(
+                              'V',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        '电流',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              '${reading.currentAmps.toStringAsFixed(2)} A',
+                              style: theme.textTheme.titleLarge?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          _MiniChip(label: reading.operatingStateLabel),
+                        ],
                       ),
                     ],
                   ),
                 ),
-            ],
-            if (ble.isScanning || results.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(
-                '找不到凌博？先彻底退出官方凌博 App（避免它占用连接），点亮车辆仪表后再扫描；'
-                '控制器可能排在下方或显示为“未命名设备”，可按 FFF0 服务线索点右侧 ⋯ 设为凌博控制器。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Divider(height: 1, color: colors.outlineVariant),
+            const SizedBox(height: 14),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final tileWidth = (constraints.maxWidth - 10) / 2;
+                return Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    SizedBox(
+                      width: tileWidth,
+                      child: _DashTile(
+                        label: '单体电压',
+                        value: '${reading.cellCount} 串',
+                        hint: _cellSummary(cells),
+                      ),
+                    ),
+                    SizedBox(
+                      width: tileWidth,
+                      child: _DashTile(
+                        label: 'MOS 温度',
+                        value: _tempText(reading.mosTemperatureC),
+                      ),
+                    ),
+                    SizedBox(
+                      width: tileWidth,
+                      child: _DashTile(
+                        label: '循环次数',
+                        value: reading.cycles == null
+                            ? '--'
+                            : '${reading.cycles} 次',
+                      ),
+                    ),
+                    SizedBox(
+                      width: tileWidth,
+                      child: _DashTile(
+                        label: '健康度 SOH',
+                        value: reading.sohPercent == null
+                            ? '--'
+                            : '${reading.sohPercent} %',
+                      ),
+                    ),
+                    SizedBox(
+                      width: tileWidth,
+                      child: _DashTile(
+                        label: '设计 / 剩余容量',
+                        value:
+                            '${_ahText(reading.designCapacityAh)} / ${_ahText(reading.remainingCapacityAh)}',
+                        hint: 'Ah',
+                      ),
+                    ),
+                    SizedBox(
+                      width: tileWidth,
+                      child: _DashTile(
+                        label: '告警字',
+                        value: reading.alarmBits == 0
+                            ? '无'
+                            : '0x${reading.alarmBits.toRadixString(16).toUpperCase()}',
+                        valueColor: reading.alarmBits == 0
+                            ? null
+                            : colors.error,
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+            if (cells.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              _CellVoltageChart(cells: cells),
             ],
             const SizedBox(height: 12),
-            TextField(
-              controller: _passwordController,
-              obscureText: true,
-              keyboardType: TextInputType.number,
-              maxLength: 6,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(
-                border: const OutlineInputBorder(),
-                labelText: '凌博连接密码（6 位数字）',
-                hintText: ble.hasControllerPassword
-                    ? '已安全保存，可留空；输入则替换'
-                    : '输入后仅保存在本机 Keychain',
-                helperText: ble.hasControllerPassword
-                    ? '已保存 6 位密码，连接时会用于 AT+BOND 认证。'
-                    : '密码不会写入日志或上传。',
-                prefixIcon: const Icon(Icons.lock_outline),
-                counterText: '',
-              ),
-            ),
-            const SizedBox(height: 2),
             Text(
-              '第一次连接若提示密码/数据超时：确认凌博 App 的“加密连接”已开启，且密码是 6 位数字。',
+              '更新 ${formatClock(reading.updatedAt)} · B 代只读解析 · 未写入任何参数',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
@@ -268,280 +505,216 @@ class _RidePageState extends State<RidePage> {
     );
   }
 
-  Widget _buildBmsCard(BuildContext context, EvBleController ble) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final reading = ble.bmsReading;
-    final online =
-        ble.bmsPhase == LinkPhase.active || ble.bmsPhase == LinkPhase.connected;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text('彦阳 BMS', style: theme.textTheme.titleMedium),
-                ),
-                _PhaseBadge(phase: ble.bmsPhase),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              ble.bmsName ?? '尚未选择保护板',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colors.onSurfaceVariant,
-              ),
-            ),
-            if (ble.bmsError != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                ble.bmsError!,
-                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
-              ),
-            ],
-            if (reading != null && online) ...[
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 16,
-                runSpacing: 12,
-                children: [
-                  _ValueTile(
-                    label: 'SOC',
-                    value: reading.socPercent == null
-                        ? '--'
-                        : '${reading.socPercent} %',
-                  ),
-                  _ValueTile(
-                    label: '总电压',
-                    value: '${reading.packVoltageVolts.toStringAsFixed(2)} V',
-                  ),
-                  _ValueTile(
-                    label: '电流',
-                    value: '${reading.currentAmps.toStringAsFixed(2)} A',
-                    hint: reading.operatingStateLabel,
-                  ),
-                  _ValueTile(
-                    label: '单体',
-                    value: '${reading.cellCount} 串',
-                    hint: _cellSummary(reading),
-                  ),
-                  _ValueTile(
-                    label: 'MOS 温度',
-                    value: reading.mosTemperatureC == null
-                        ? '--'
-                        : '${reading.mosTemperatureC!.toStringAsFixed(0)} °C',
-                  ),
-                  _ValueTile(
-                    label: '循环',
-                    value: reading.cycles == null
-                        ? '--'
-                        : '${reading.cycles} 次',
-                  ),
-                  _ValueTile(
-                    label: '设计/剩余容量',
-                    value:
-                        '${reading.designCapacityAh?.toStringAsFixed(1) ?? '--'} / ${reading.remainingCapacityAh?.toStringAsFixed(1) ?? '--'} Ah',
-                  ),
-                  _ValueTile(
-                    label: '告警字',
-                    value: reading.alarmBits == 0
-                        ? '无'
-                        : '0x${reading.alarmBits.toRadixString(16).toUpperCase()}',
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Text(
-                '更新 ${_time(reading.updatedAt)} · B 代只读解析（首次真机字段待对照官方 App）',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ] else if (!online) ...[
-              const SizedBox(height: 10),
-              Text(
-                ble.bmsWanted ? '正在连接并等待数据…' : '连接后显示电压、电流、SOC、单体与温度。',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildControllerCard(BuildContext context, EvBleController ble) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final reading = ble.controllerReading;
-    final online =
-        ble.controllerPhase == LinkPhase.active ||
-        ble.controllerPhase == LinkPhase.connected;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text('凌博控制器', style: theme.textTheme.titleMedium),
-                ),
-                _PhaseBadge(phase: ble.controllerPhase),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              ble.controllerName ?? '尚未选择控制器',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colors.onSurfaceVariant,
-              ),
-            ),
-            if (ble.controllerError != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                ble.controllerError!,
-                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
-              ),
-            ],
-            if (reading != null && online) ...[
-              const SizedBox(height: 12),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    '${reading.rpm}',
-                    style: theme.textTheme.displaySmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: colors.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Text('rpm', style: theme.textTheme.titleMedium),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 16,
-                runSpacing: 12,
-                children: [
-                  _ValueTile(
-                    label: '母线电压',
-                    value: reading.busVoltageVolts == null
-                        ? '--'
-                        : '${reading.busVoltageVolts!.toStringAsFixed(2)} V',
-                  ),
-                  _ValueTile(
-                    label: '母线电流',
-                    value: reading.busCurrentAmps == null
-                        ? '--'
-                        : '${reading.busCurrentAmps!.toStringAsFixed(2)} A',
-                  ),
-                  _ValueTile(
-                    label: '控制器温度',
-                    value: reading.controllerTemperatureC == null
-                        ? '--'
-                        : '${reading.controllerTemperatureC!.toStringAsFixed(0)} °C',
-                  ),
-                  _ValueTile(
-                    label: '电机温度',
-                    value: reading.motorTemperatureC == null
-                        ? '--'
-                        : '${reading.motorTemperatureC!.toStringAsFixed(0)} °C',
-                  ),
-                  _ValueTile(
-                    label: '故障位',
-                    value: reading.faultBits == 0
-                        ? '无'
-                        : '0x${reading.faultBits.toRadixString(16).toUpperCase()}',
-                  ),
-                  _ValueTile(
-                    label: '挡位',
-                    value: reading.gear == null ? '--' : '${reading.gear}',
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Text(
-                '更新 ${_time(reading.updatedAt)} · 仅显示转速（不做时速换算）',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ] else if (!online) ...[
-              const SizedBox(height: 10),
-              Text(
-                ble.controllerWanted ? '正在连接并等待数据…' : '连接后显示转速、母线电压/电流与温度。',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  String _cellSummary(dynamic reading) {
-    final cells = (reading.cellVoltages as List<double?>)
-        .whereType<double>()
-        .toList(growable: false);
+  static String _cellSummary(List<double> cells) {
     if (cells.isEmpty) return '单体不可用';
-    cells.sort();
-    final minV = cells.first;
-    final maxV = cells.last;
+    final sorted = [...cells]..sort();
+    final minV = sorted.first;
+    final maxV = sorted.last;
     return '${minV.toStringAsFixed(3)}–${maxV.toStringAsFixed(3)} V · 压差 ${((maxV - minV) * 1000).round()} mV';
   }
 
-  String _shortId(String id) {
-    if (id.length <= 12) return id;
-    return '…${id.substring(id.length - 8)}';
+  static String _tempText(double? value) {
+    if (value == null) return '--';
+    return '${value.toStringAsFixed(0)} °C';
   }
 
-  String _time(DateTime time) {
-    final local = time.toLocal();
-    String two(int n) => n.toString().padLeft(2, '0');
-    return '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
+  static String _ahText(double? value) {
+    if (value == null) return '--';
+    return value.toStringAsFixed(1);
   }
 }
 
-class _DeviceSelectionRow extends StatelessWidget {
-  const _DeviceSelectionRow({
-    required this.label,
-    required this.detail,
-    required this.name,
-    required this.phase,
+class _ControllerDashboardCard extends StatelessWidget {
+  const _ControllerDashboardCard({required this.reading, this.deviceName});
+
+  final LingboRealtimeReading reading;
+  final String? deviceName;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final fault = reading.faultBits;
+    return Card(
+      elevation: 0,
+      color: colors.surfaceContainerLow,
+      shape: _cardShape(colors),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _DashHeader(
+              icon: Icons.speed,
+              title: '凌博控制器',
+              subtitle: deviceName ?? '只读 AA55 查询 · 0x20 / 0x22',
+            ),
+            const SizedBox(height: 16),
+            Text(
+              '电机转速',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  '${reading.rpm}',
+                  style: theme.textTheme.displayLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    color: colors.primary,
+                    height: 0.95,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    'RPM',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '仅显示转速（不做时速换算）',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Divider(height: 1, color: colors.outlineVariant),
+            const SizedBox(height: 14),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final tileWidth = (constraints.maxWidth - 10) / 2;
+                return Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    SizedBox(
+                      width: tileWidth,
+                      child: _DashTile(
+                        label: '母线电压',
+                        value: reading.busVoltageVolts == null
+                            ? '--'
+                            : '${reading.busVoltageVolts!.toStringAsFixed(2)} V',
+                      ),
+                    ),
+                    SizedBox(
+                      width: tileWidth,
+                      child: _DashTile(
+                        label: '母线电流',
+                        value: reading.busCurrentAmps == null
+                            ? '--'
+                            : '${reading.busCurrentAmps!.toStringAsFixed(2)} A',
+                      ),
+                    ),
+                    SizedBox(
+                      width: tileWidth,
+                      child: _DashTile(
+                        label: '控制器温度',
+                        value: _tempText(reading.controllerTemperatureC),
+                      ),
+                    ),
+                    SizedBox(
+                      width: tileWidth,
+                      child: _DashTile(
+                        label: '电机温度',
+                        value: _tempText(reading.motorTemperatureC),
+                      ),
+                    ),
+                    SizedBox(
+                      width: tileWidth,
+                      child: _DashTile(
+                        label: '挡位',
+                        value: reading.gear == null ? '--' : '${reading.gear}',
+                      ),
+                    ),
+                    SizedBox(
+                      width: tileWidth,
+                      child: _DashTile(
+                        label: '故障位',
+                        value: fault == 0
+                            ? '无'
+                            : '0x${fault.toRadixString(16).toUpperCase()}',
+                        valueColor: fault == 0 ? null : colors.error,
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '更新 ${formatClock(reading.updatedAt)} · 只读查询 0x20 / 0x22',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static String _tempText(double? value) {
+    if (value == null) return '--';
+    return '${value.toStringAsFixed(0)} °C';
+  }
+}
+
+ShapeBorder _cardShape(ColorScheme colors) => RoundedRectangleBorder(
+  borderRadius: BorderRadius.circular(24),
+  side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.6)),
+);
+
+class _DashHeader extends StatelessWidget {
+  const _DashHeader({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
   });
 
-  final String label;
-  final String detail;
-  final String? name;
-  final LinkPhase phase;
+  final IconData icon;
+  final String title;
+  final String subtitle;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Container(
+          padding: const EdgeInsets.all(9),
+          decoration: BoxDecoration(
+            color: colors.primaryContainer,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(icon, size: 22, color: colors.onPrimaryContainer),
+        ),
+        const SizedBox(width: 10),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(name ?? '未选择', style: theme.textTheme.bodyLarge),
               Text(
-                '$label · $detail',
+                title,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
@@ -550,75 +723,91 @@ class _DeviceSelectionRow extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        _PhaseBadge(phase: phase),
+        const LinkPhaseBadge(phase: LinkPhase.active),
       ],
     );
   }
 }
 
-class _PhaseBadge extends StatelessWidget {
-  const _PhaseBadge({required this.phase});
+class _SocRing extends StatelessWidget {
+  const _SocRing({required this.soc});
 
-  final LinkPhase phase;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    late final String text;
-    late final Color background;
-    late final Color foreground;
-    switch (phase) {
-      case LinkPhase.idle:
-        text = '未连接';
-        background = colors.surfaceContainerHighest;
-        foreground = colors.onSurfaceVariant;
-      case LinkPhase.connecting:
-        text = '连接中';
-        background = colors.secondaryContainer;
-        foreground = colors.onSecondaryContainer;
-      case LinkPhase.connected:
-        text = '已连接';
-        background = colors.tertiaryContainer;
-        foreground = colors.onTertiaryContainer;
-      case LinkPhase.active:
-        text = '采集中';
-        background = colors.primaryContainer;
-        foreground = colors.onPrimaryContainer;
-      case LinkPhase.error:
-        text = '异常';
-        background = colors.errorContainer;
-        foreground = colors.onErrorContainer;
-    }
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(
-        text,
-        style: Theme.of(context).textTheme.labelSmall
-            ?.copyWith(color: foreground, fontWeight: FontWeight.w600),
-      ),
-    );
-  }
-}
-
-class _ValueTile extends StatelessWidget {
-  const _ValueTile({required this.label, required this.value, this.hint});
-
-  final String label;
-  final String value;
-  final String? hint;
+  final int? soc;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final value = soc == null ? 0.0 : soc!.clamp(0, 100) / 100.0;
     return SizedBox(
-      width: 150,
+      width: 128,
+      height: 128,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          CircularProgressIndicator(
+            value: value,
+            strokeWidth: 11,
+            strokeCap: StrokeCap.round,
+            backgroundColor: colors.surfaceContainerHighest,
+            color: colors.primary,
+          ),
+          Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  soc == null ? '--' : '$soc',
+                  style: theme.textTheme.displaySmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    color: colors.primary,
+                    height: 1.0,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'SOC %',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                    letterSpacing: 1.0,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DashTile extends StatelessWidget {
+  const _DashTile({
+    required this.label,
+    required this.value,
+    this.hint,
+    this.valueColor,
+  });
+
+  final String label;
+  final String value;
+  final String? hint;
+  final Color? valueColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Container(
+      constraints: const BoxConstraints(minHeight: 78),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(16),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
           Text(
             label,
@@ -626,22 +815,139 @@ class _ValueTile extends StatelessWidget {
               color: colors.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 4),
           Text(
             value,
             style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w700,
+              color: valueColor,
             ),
           ),
-          if (hint != null)
+          if (hint != null) ...[
+            const SizedBox(height: 2),
             Text(
               hint!,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
             ),
+          ],
         ],
       ),
+    );
+  }
+}
+
+class _MiniChip extends StatelessWidget {
+  const _MiniChip({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: colors.secondaryContainer,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        label,
+        style: theme.textTheme.labelSmall?.copyWith(
+          color: colors.onSecondaryContainer,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+class _CellVoltageChart extends StatelessWidget {
+  const _CellVoltageChart({required this.cells});
+
+  final List<double> cells;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final minV = cells.reduce(math.min);
+    final maxV = cells.reduce(math.max);
+    final range = maxV - minV;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              '单体电压分布',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const Spacer(),
+            Text(
+              '${cells.length} 个采样',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 52,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              for (final v in cells)
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 1),
+                    child: FractionallySizedBox(
+                      alignment: Alignment.bottomCenter,
+                      heightFactor: range <= 0.000001
+                          ? 1.0
+                          : (0.25 + (v - minV) / range * 0.75).clamp(0.25, 1.0),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: v == minV
+                              ? colors.tertiary
+                              : (v == maxV
+                                    ? colors.primary
+                                    : colors.primary.withValues(alpha: 0.55)),
+                          borderRadius: const BorderRadius.vertical(
+                            top: Radius.circular(4),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Text(
+              '最低 ${minV.toStringAsFixed(3)} V',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            const Spacer(),
+            Text(
+              '最高 ${maxV.toStringAsFixed(3)} V',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
