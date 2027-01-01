@@ -69,7 +69,14 @@ flutter build apk --release --dart-define-from-file=C:/dev/android-keys/diag-upl
 build\app\outputs\flutter-apk\app-release.apk
 ```
 
-当前本地构建（2027-01-01，0.9.1+25，含后胎 110/70-12 → 默认 1402 mm、诊断日志上传到 N1）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.3MB)`，52,699,582 字节，SHA-256 `8745e953ffb23bee0ee58c97769c27191cb0d739b6306383ebb6da9833821dd4`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。已核对编译后的 `libapp.so` 含上传令牌，且 App 的 `DiagnosticUploader` 已通过真实 HTTPS 上传到 N1 并用 `/evlogs/latest` 读回校验。
+当前本地构建（2027-01-01，0.9.1+25，含后胎 110/70-12 → 默认 1402 mm、诊断日志上传到 N1、凌博控制器会话修复）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.3MB)`，52,765,118 字节，SHA-256 `2bf267eae171d34239a4319af1ef87ee8a0c59178b063f9229d176c1e6144e8b`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。已核对编译后的 `libapp.so` 含上传令牌，且 App 的 `DiagnosticUploader` 已通过真实 HTTPS 上传到 N1 并用 `/evlogs/latest` 读回校验。
+
+### BLE 连接修复记录（2027-01-01 真机日志定位）
+
+- 现象：连接彦阳 BMS 正常时，凌博控制器在日志里只有“启动连接流程”，之后既无“BLE 已连接”也无失败/超时。
+- 根因：`EvBleController._canRun` 对所有链路都用 `_isCurrentBms(session)` 校验会话号。BMS 与控制器各自递增自己的 session，只要单独连接/重连过其中一个，两个计数便不再相等，控制器连接循环的 `while (_canRun(...))` 直接不进入，连 `connect()` 都不会调用。
+- 修复：拆成 `_canRunBms` / `_canRunController`，各自校验自己的 session；补充控制器连接阶段日志（开始连接 → connect 返回 → 发现 GATT → 认证写入 → 订阅通知）和两条链路的断连原因日志（`DisconnectReason` + `isConnected`）。回归测试见 `test/ble/ble_link_session_guard_test.dart`。
+- 该缺陷在 `main` 的共享 BLE 代码中同样存在（iOS 侧也只有两条链路 session 始终相等时才连得上控制器），合并共享代码时不要丢失此修复。
 
 说明：
 
