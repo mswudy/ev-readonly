@@ -6,13 +6,10 @@ String _read(String path) => File(path).readAsStringSync();
 
 void main() {
   group('Android platform shell', () {
-    test('manifest declares BLE, internet and background-service permissions', () {
+    test('manifest declares BLE and background-service permissions only', () {
       final manifest = _read('android/app/src/main/AndroidManifest.xml');
 
-      expect(
-        manifest,
-        contains('<uses-permission android:name="android.permission.INTERNET"'),
-      );
+      expect(manifest, isNot(contains('android.permission.INTERNET')));
       expect(
         manifest,
         contains(
@@ -83,16 +80,11 @@ void main() {
       expect(activity, isNot(contains('evRideCaptureSpike')));
     });
 
-    test('background sign-in registers on Android as well as iOS', () {
+    test('background sign-in stays iOS-only; Android is offline', () {
       final source = _read('lib/background/background_tasks.dart');
 
-      expect(source, contains('Platform.isAndroid'));
-      expect(
-        source,
-        contains(
-          'if (kIsWeb || (!Platform.isIOS && !Platform.isAndroid)) return;',
-        ),
-      );
+      expect(source, contains('if (kIsWeb || !Platform.isIOS) return;'));
+      expect(source, isNot(contains('Platform.isAndroid')));
     });
   });
 }

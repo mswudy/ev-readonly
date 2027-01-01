@@ -30,14 +30,12 @@ String zeehoSigninTaskIdFor(String bundleId) {
 /// on this value.
 const String zeehoSigninTaskName = 'zeehoSignin';
 
-/// Background check-in is a best-effort enhancement. iOS (BGTaskScheduler) and
-/// Android (WorkManager) decide if and when this runs; neither guarantees a
-/// particular time. Foreground refresh/sign-in remains the primary path.
+/// iOS background check-in is a best-effort enhancement. iOS decides if and
+/// when this runs (typically when the user's usage pattern allows it).
 ///
 /// The callback runs in a separate headless Flutter engine/isolate with its own
-/// plugin registrant (wired in AppDelegate.swift on iOS and by the WorkManager
-/// plugin on Android). It only touches the cloud module: BLE is never started
-/// from the background.
+/// plugin registrant (wired in AppDelegate.swift). It only touches the cloud
+/// module: BLE is never started from the background.
 @pragma('vm:entry-point')
 void zeehoBackgroundCallbackDispatcher() {
   DartPluginRegistrant.ensureInitialized();
@@ -64,13 +62,10 @@ void zeehoBackgroundCallbackDispatcher() {
 /// the OS: duplicates are rejected by BGTaskScheduler and ignored by the
 /// plugin). Network is required so a check-in does not fail on a plane.
 ///
-/// On Android the WorkManager registration also survives reboot and is subject
-/// to Doze/OEM battery policy; it remains best-effort.
-///
 /// Failures are swallowed: background check-in is optional and must never
 /// block the UI or BLE features.
 Future<void> initBackgroundTasks({required String bundleId}) async {
-  if (kIsWeb || (!Platform.isIOS && !Platform.isAndroid)) return;
+  if (kIsWeb || !Platform.isIOS) return;
   try {
     final taskId = zeehoSigninTaskIdFor(bundleId);
     await Workmanager().initialize(zeehoBackgroundCallbackDispatcher);

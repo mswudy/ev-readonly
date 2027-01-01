@@ -3,9 +3,6 @@
         android:name="android.hardware.bluetooth_le"
         android:required="true" />
 
-    <!-- ZEEHO cloud API (release builds need this declared explicitly). -->
-    <uses-permission android:name="android.permission.INTERNET" />
-
     <!-- Android 11 and below: legacy Bluetooth + BLE scan location permission. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
