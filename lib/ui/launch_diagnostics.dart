@@ -116,3 +116,19 @@ String? cloudTabFromArguments(List<String> arguments) {
     _ => null,
   };
 }
+
+/// QA-only, throwaway (0.9.1 spike): selects the native iOS background
+/// capture probe mode, `-evRideCaptureSpike timer` or `chain`. `timer` drives
+/// the two polls from timers; `chain` sends the next request from the
+/// previous CoreBluetooth callback. Anything else means "no spike".
+String? rideCaptureSpikeModeFromArguments(List<String> arguments) {
+  final value = _diagnosticArgumentValue(
+    arguments,
+    shortFlag: '-evRideCaptureSpike',
+    longFlag: '--ev-ride-capture-spike',
+  )?.toLowerCase();
+  return switch (value) {
+    'timer' || 'chain' => value,
+    _ => null,
+  };
+}

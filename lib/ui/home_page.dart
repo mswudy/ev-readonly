@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../ble/ev_ble_controller.dart';
 import '../cloud/zeeho_cloud_controller.dart';
 import '../diagnostics/test_log.dart';
+import '../ride/ride_capture_spike.dart';
 import 'about_page.dart';
 import 'app_settings_page.dart';
 import 'bluetooth_settings_page.dart';
@@ -35,6 +36,7 @@ class _HomePageState extends State<HomePage> {
   late int _index;
   bool _userPickedTab = false;
   bool _diagnosticSubpageOpened = false;
+  RideCaptureSpike? _rideCaptureSpike;
 
   EvBleController get ble => widget.ble;
 
@@ -67,6 +69,14 @@ class _HomePageState extends State<HomePage> {
         'launchArguments',
       );
       if (!mounted || arguments == null) return;
+      // QA-only, throwaway 0.9.1 spike: `-evRideCaptureSpike timer|chain`
+      // starts the native background probe as soon as both BLE links are
+      // live. Plain launches never enter this path.
+      final spikeMode = rideCaptureSpikeModeFromArguments(arguments);
+      if (spikeMode != null) {
+        _rideCaptureSpike ??= RideCaptureSpike(ble: ble, mode: spikeMode)
+          ..start();
+      }
       final subpage = settingsSubpageFromArguments(arguments);
       if (subpage != null) {
         // The subpage lives on the settings tab: show that tab underneath so

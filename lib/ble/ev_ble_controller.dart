@@ -181,6 +181,16 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   String? get controllerId => _controllerId;
   String? get controllerName => _controllerName;
   bool get hasControllerPassword => _controllerPassword != null;
+
+  /// QA-only (0.9.1 background capture spike): the exact AT+BOND payload for
+  /// the stored controller password, so the native probe can authenticate.
+  /// Callers must never log or persist it. This getter is replaced when the
+  /// final background capture bridge lands.
+  List<int>? get controllerBondPayload {
+    final password = _controllerPassword;
+    return password == null ? null : LingboProtocol.buildBondPayload(password);
+  }
+
   LinkPhase get bmsPhase => _bmsPhase;
   LinkPhase get controllerPhase => _controllerPhase;
   String? get bmsError => _bmsError;
