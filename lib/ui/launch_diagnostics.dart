@@ -55,3 +55,64 @@ int cloudScrollOffsetFromArguments(List<String> arguments) {
   }
   return 0;
 }
+
+/// Value of a QA launch flag in any accepted spelling: `-flag value`,
+/// `--long-flag value`, `-flag=value` or `--long-flag=value`. Returns null
+/// when the flag is absent and an empty string when it has no value, so the
+/// callers below can reject both as "not set". QA-only, like the rest of this
+/// file: these arguments choose what a diagnostic launch shows; they grant no
+/// extra capability and never change normal launches.
+String? _diagnosticArgumentValue(
+  List<String> arguments, {
+  required String shortFlag,
+  required String longFlag,
+}) {
+  for (var i = 0; i < arguments.length; i++) {
+    final arg = arguments[i].trim();
+    if (arg == shortFlag || arg == longFlag) {
+      return i + 1 < arguments.length ? arguments[i + 1].trim() : '';
+    }
+    if (arg.startsWith('$shortFlag=')) {
+      return arg.substring(shortFlag.length + 1).trim();
+    }
+    if (arg.startsWith('$longFlag=')) {
+      return arg.substring(longFlag.length + 1).trim();
+    }
+  }
+  return null;
+}
+
+/// QA-only settings subpage to open after launch, e.g.
+/// `-evSettingsPage bluetooth` (`cloud`, `testlog` or `about` also work).
+/// Returns the lower-cased name, or null when the flag is absent, has no
+/// value or names anything else. A valid value also puts the app on the
+/// settings tab first, so going back lands on the Settings hub.
+String? settingsSubpageFromArguments(List<String> arguments) {
+  final value = _diagnosticArgumentValue(
+    arguments,
+    shortFlag: '-evSettingsPage',
+    longFlag: '--ev-settings-page',
+  )?.toLowerCase();
+  return switch (value) {
+    'bluetooth' || 'cloud' || 'testlog' || 'about' => value,
+    _ => null,
+  };
+}
+
+/// QA-only initial segment of the cloud page, e.g. `-evCloudTab battery`
+/// (`overview`, `rides`, `messages`, `more` also work). Returns the
+/// lower-cased name, or null when absent / invalid. The segment only has an
+/// effect while the account is logged in; logged-out launches still show the
+/// normal credential / login flow. `-evCloudScroll` then scrolls this
+/// initially shown segment.
+String? cloudTabFromArguments(List<String> arguments) {
+  final value = _diagnosticArgumentValue(
+    arguments,
+    shortFlag: '-evCloudTab',
+    longFlag: '--ev-cloud-tab',
+  )?.toLowerCase();
+  return switch (value) {
+    'overview' || 'battery' || 'rides' || 'messages' || 'more' => value,
+    _ => null,
+  };
+}

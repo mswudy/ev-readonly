@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -706,5 +707,110 @@ void main() {
     expect(_listOffset(tester), moreOffset);
     await _tapSegment(tester, '概览');
     expect(_listOffset(tester), overviewOffset);
+  });
+
+  testWidgets('initialTab opens the requested segment directly', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    _quietPrefs();
+    _loggedInStorage();
+    final controller = ZeehoCloudController(
+      httpClient: _gateway(<http.Request>[]),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: CloudPage(cloud: controller, initialTab: 'battery'),
+      ),
+    );
+    await _pumpUntilDashboard(tester, controller);
+
+    expect(find.text('电池与充电'), findsOneWidget);
+    expect(find.text('胎压（云端）'), findsOneWidget);
+    expect(find.text('剩余电量'), findsNothing);
+    expect(find.text('测试地址'), findsNothing);
+    expect(
+      find.descendant(of: _selectedSegment(), matching: find.text('电池')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('an unknown initialTab falls back to overview', (tester) async {
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    _quietPrefs();
+    _loggedInStorage();
+    final controller = ZeehoCloudController(
+      httpClient: _gateway(<http.Request>[]),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: CloudPage(cloud: controller, initialTab: 'does-not-exist'),
+      ),
+    );
+    await _pumpUntilDashboard(tester, controller);
+
+    expect(find.text('剩余电量'), findsOneWidget);
+    expect(find.text('电池与充电'), findsNothing);
+    expect(
+      find.descendant(of: _selectedSegment(), matching: find.text('概览')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('the -evCloudTab launch argument selects the first segment', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const channel = MethodChannel('evreadonly/diagnostics');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'launchArguments') {
+        return <String>['Runner', '-evCloudTab', 'messages'];
+      }
+      return null;
+    });
+
+    _quietPrefs();
+    _loggedInStorage();
+    final controller = ZeehoCloudController(
+      httpClient: _gateway(<http.Request>[]),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: CloudPage(cloud: controller),
+      ),
+    );
+    await _pumpUntilDashboard(tester, controller);
+
+    expect(find.text('每日签到'), findsOneWidget);
+    expect(find.text('积分与消息'), findsOneWidget);
+    expect(find.text('剩余电量'), findsNothing);
+    expect(
+      find.descendant(of: _selectedSegment(), matching: find.text('消息积分')),
+      findsOneWidget,
+    );
   });
 }

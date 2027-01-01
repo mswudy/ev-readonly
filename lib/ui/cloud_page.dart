@@ -29,9 +29,16 @@ extension on _CloudTab {
 }
 
 class CloudPage extends StatefulWidget {
-  const CloudPage({super.key, required this.cloud});
+  const CloudPage({super.key, required this.cloud, this.initialTab});
 
   final ZeehoCloudController cloud;
+
+  /// Optional QA / deep-link initial segment: `overview`, `battery`, `rides`,
+  /// `messages` or `more` (case-insensitive). Null means "read
+  /// `-evCloudTab` from the launch arguments, else overview". An unknown
+  /// value falls back to overview. The segment is only visible while logged
+  /// in; logged-out launches keep the normal credential / login flow.
+  final String? initialTab;
 
   @override
   State<CloudPage> createState() => _CloudPageState();
@@ -44,8 +51,9 @@ class _CloudPageState extends State<CloudPage> {
   final TextEditingController _phone = TextEditingController();
   final TextEditingController _code = TextEditingController();
 
-  /// One controller per segment, so each tab keeps its own scroll offset
-  /// while switching (the ListView keys add PageStorage restoration on top).
+  /// One controller per segment. Each visible ListView owns its ScrollPosition
+  /// (the ListView is keyed by segment) and its offset is remembered in
+  /// [_tabOffsets], so switching segments keeps each one's scroll position.
   final Map<_CloudTab, ScrollController> _tabControllers =
       <_CloudTab, ScrollController>{
         for (final tab in _CloudTab.values) tab: ScrollController(),
@@ -74,7 +82,14 @@ class _CloudPageState extends State<CloudPage> {
       entry.value.addListener(() => _rememberTabOffset(entry.key));
     }
     cloud.start();
-    _applyDiagnosticScroll();
+    // An explicit initial tab is applied synchronously so the very first frame
+    // already shows it; the diagnostics channel is only consulted for the
+    // launch-argument paths (and for the QA scroll offset below).
+    final explicit = widget.initialTab;
+    if (explicit != null) {
+      _tab = _cloudTabFromName(explicit) ?? _CloudTab.overview;
+    }
+    _applyDiagnosticArguments();
     if (cloud.phone != null) _phone.text = cloud.phone!;
   }
 
@@ -102,35 +117,59 @@ class _CloudPageState extends State<CloudPage> {
     });
   }
 
-  /// QA-only: a launch with `-evCloudScroll <px>` lands part-way down the
-  /// cloud page so on-device checks can inspect cards below the fold without
-  /// touch input. Plain launches never wait here.
-  Future<void> _applyDiagnosticScroll() async {
-    // The diagnostic offset belongs to the segment that is on screen when the
-    // page opens (overview today; an initial-tab launch argument later).
-    final scrollController = _tabControllers[_tab]!;
+  _CloudTab? _cloudTabFromName(String? name) {
+    final normalized = name?.trim().toLowerCase();
+    if (normalized == null) return null;
+    for (final tab in _CloudTab.values) {
+      if (tab.name == normalized) return tab;
+    }
+    return null;
+  }
+
+  /// QA-only launch arguments:
+  ///  * `-evCloudTab <name>` picks the first segment (the explicit
+  ///    [CloudPage.initialTab] wins when given);
+  ///  * `-evCloudScroll <px>` lands part-way down the initially shown segment
+  ///    so on-device checks can inspect cards below the fold without touch.
+  /// No arguments (plain launches, tests) leave the page on overview at the
+  /// top; a missing native channel is silently ignored.
+  Future<void> _applyDiagnosticArguments() async {
+    List<String>? args;
     try {
-      final args = await diagnosticsChannel.invokeListMethod<String>(
+      args = await diagnosticsChannel.invokeListMethod<String>(
         'launchArguments',
       );
-      if (args == null) return;
-      final offset = cloudScrollOffsetFromArguments(args);
-      if (offset <= 0 || !mounted) return;
-      // Data arrives asynchronously; wait (bounded to 10 s) until the list is
-      // long enough to reach the requested offset, then jump once.
-      for (var i = 0; i < 40 && mounted; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 250));
-        if (!mounted || !scrollController.hasClients) continue;
-        final maxExtent = scrollController.position.maxScrollExtent;
-        if (maxExtent >= offset || i == 39) {
-          scrollController.jumpTo(
-            offset > maxExtent ? maxExtent : offset.toDouble(),
-          );
-          return;
-        }
-      }
     } catch (_) {
-      // No native diagnostics channel (tests / non-iOS): stay at the top.
+      args = null;
+    }
+    if (!mounted) return;
+
+    var initialTab = _tab;
+    if (widget.initialTab == null) {
+      final requested = args == null
+          ? null
+          : _cloudTabFromName(cloudTabFromArguments(args));
+      initialTab = requested ?? _CloudTab.overview;
+      if (initialTab != _tab) setState(() => _tab = initialTab);
+    }
+
+    final offset = args == null ? 0 : cloudScrollOffsetFromArguments(args);
+    if (offset <= 0) return;
+    // Data and the first frame arrive asynchronously; wait (bounded to 10 s)
+    // until the target list is long enough to reach the offset, then jump
+    // once. The logged-out flow has no segments: its login list is the list
+    // on screen, so the offset applies to that list instead.
+    for (var i = 0; i < 40 && mounted; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      if (!mounted) return;
+      final controller =
+          _tabControllers[cloud.isLoggedIn ? initialTab : _CloudTab.overview]!;
+      if (!controller.hasClients) continue;
+      final maxExtent = controller.position.maxScrollExtent;
+      if (maxExtent >= offset || i == 39) {
+        controller.jumpTo(offset > maxExtent ? maxExtent : offset.toDouble());
+        return;
+      }
     }
   }
 

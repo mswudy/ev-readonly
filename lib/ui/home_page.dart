@@ -5,9 +5,13 @@ import 'package:material_ui/material_ui.dart';
 import '../ble/ev_ble_controller.dart';
 import '../cloud/zeeho_cloud_controller.dart';
 import '../diagnostics/test_log.dart';
+import 'about_page.dart';
 import 'app_settings_page.dart';
+import 'bluetooth_settings_page.dart';
+import 'cloud_page.dart';
 import 'launch_diagnostics.dart';
 import 'ride_page.dart';
+import 'test_log_page.dart';
 
 export 'launch_diagnostics.dart' show initialHomeTabFromArguments;
 
@@ -30,6 +34,7 @@ class _HomePageState extends State<HomePage> {
   late final bool _ownsCloud;
   late int _index;
   bool _userPickedTab = false;
+  bool _diagnosticSubpageOpened = false;
 
   EvBleController get ble => widget.ble;
 
@@ -52,18 +57,61 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// QA aid: `-evStartTab cloud|1` opens the second tab, `ride|0` the
-  /// dashboard. Missing channel/arguments keep the default dashboard tab.
+  /// dashboard; `-evSettingsPage <name>` additionally opens that settings
+  /// subpage after the first frame. Missing channel/arguments keep the
+  /// default dashboard tab; an unknown subpage name falls back to the normal
+  /// start-tab behaviour.
   Future<void> _applyDiagnosticStartTab() async {
     try {
       final arguments = await diagnosticsChannel.invokeListMethod<String>(
         'launchArguments',
       );
-      if (!mounted || _userPickedTab || arguments == null) return;
+      if (!mounted || arguments == null) return;
+      final subpage = settingsSubpageFromArguments(arguments);
+      if (subpage != null) {
+        // The subpage lives on the settings tab: show that tab underneath so
+        // going back lands on the Settings hub, not the ride dashboard.
+        if (_index != 1) setState(() => _index = 1);
+        _openDiagnosticSubpage(subpage);
+        return;
+      }
+      if (_userPickedTab) return;
       final tab = initialHomeTabFromArguments(arguments);
       if (tab != _index) setState(() => _index = tab);
     } catch (_) {
       // No native diagnostics channel (tests / non-iOS): keep default tab.
     }
+  }
+
+  /// QA-only deep link: opens the requested settings page once, after the
+  /// frame that shows the settings tab has been built. Any failure (no
+  /// navigator, page disposed before the callback) is silent: it must never
+  /// affect a normal launch.
+  void _openDiagnosticSubpage(String subpage) {
+    if (_diagnosticSubpageOpened) return;
+    _diagnosticSubpageOpened = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final Widget page;
+      switch (subpage) {
+        case 'bluetooth':
+          page = BluetoothSettingsPage(ble: ble);
+        case 'cloud':
+          page = CloudPage(cloud: _cloud);
+        case 'testlog':
+          page = const TestLogPage();
+        case 'about':
+          page = const AboutPage();
+        default:
+          return;
+      }
+      try {
+        Navigator.of(context)
+            .push(MaterialPageRoute<void>(builder: (_) => page));
+      } catch (_) {
+        // Keep normal use unaffected if no navigator is available.
+      }
+    });
   }
 
   void _selectTab(int value) {
