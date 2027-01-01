@@ -68,6 +68,7 @@ void main() {
       expect(find.text('78.88 V'), findsOneWidget);
       expect(find.text('压差'), findsOneWidget);
       expect(find.text('2 mV'), findsOneWidget);
+      expect(find.textContaining('压差'), findsOneWidget);
       expect(find.text('单体电压'), findsOneWidget);
       expect(find.text('24 串'), findsOneWidget);
       expect(find.text('MOS 温度'), findsOneWidget);

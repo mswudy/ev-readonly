@@ -1450,7 +1450,9 @@ String _cellSummary(List<double> cells) {
   final sorted = [...cells]..sort();
   final minV = sorted.first;
   final maxV = sorted.last;
-  return '${minV.toStringAsFixed(3)}–${maxV.toStringAsFixed(3)} V · 压差 ${((maxV - minV) * 1000).round()} mV';
+  // 压差 has its own emphasised tile; the secondary hint only carries the
+  // cell range so the same number is not shown twice in one card.
+  return '${minV.toStringAsFixed(3)}–${maxV.toStringAsFixed(3)} V';
 }
 
 String _fmtCloudDateTime(DateTime time) {
