@@ -306,6 +306,7 @@ class _RidePageState extends State<RidePage> {
                           if (!hasAnyData)
                             _buildGetStartedCard(context)
                           else ...[
+                            const Spacer(),
                             LiveReadingsCard(
                               bms: bms,
                               controller: controller,
@@ -315,6 +316,7 @@ class _RidePageState extends State<RidePage> {
                               controllerStatus: controllerStatus,
                             ),
                             const SizedBox(height: AppSpace.lg),
+                            const Spacer(),
                             CloudSummaryCard(
                               loggedIn: cloud.isLoggedIn,
                               snap: snap,
@@ -327,8 +329,9 @@ class _RidePageState extends State<RidePage> {
                                   '电池数据',
                               ],
                             ),
+                            const Spacer(),
                           ],
-                          const Spacer(),
+                          if (!hasAnyData) const Spacer(),
                           Padding(
                             padding: const EdgeInsets.only(top: AppSpace.xl),
                             child: Text(
@@ -471,7 +474,7 @@ class _HeroGaugeCard extends StatelessWidget {
               ]
             : null,
       ),
-      padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
       child: Column(
         children: [
           Row(
@@ -534,10 +537,10 @@ class _HeroGaugeCard extends StatelessWidget {
                 ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Row(
             children: [
-              _RoundGauge(soc: soc, color: ringColor, size: 128),
+              _RoundGauge(soc: soc, color: ringColor, size: 144),
               const SizedBox(width: 18),
               Expanded(
                 child: Column(
@@ -647,7 +650,7 @@ class _HeroMetric extends StatelessWidget {
 }
 
 class _RoundGauge extends StatelessWidget {
-  const _RoundGauge({required this.soc, required this.color, this.size = 128});
+  const _RoundGauge({required this.soc, required this.color, this.size = 144});
 
   final double? soc;
   final Color color;
@@ -673,7 +676,7 @@ class _RoundGauge extends StatelessWidget {
                       text: valueText,
                       style: const TextStyle(
                         color: kHeroText,
-                        fontSize: 34,
+                        fontSize: 36,
                         fontWeight: FontWeight.w800,
                         letterSpacing: -1.0,
                         height: 1.0,
@@ -687,7 +690,7 @@ class _RoundGauge extends StatelessWidget {
                         text: '%',
                         style: TextStyle(
                           color: kHeroMuted,
-                          fontSize: 14,
+                          fontSize: 15,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -699,7 +702,7 @@ class _RoundGauge extends StatelessWidget {
                 'SOC',
                 style: TextStyle(
                   color: kHeroMuted,
-                  fontSize: 9,
+                  fontSize: 9.5,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 0.6,
                 ),
@@ -865,7 +868,7 @@ class LiveReadingsCard extends StatelessWidget {
     ];
 
     return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
       child: IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -942,7 +945,7 @@ class _LiveColumn extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   fontWeight: FontWeight.w700,
-                  fontSize: 14.5,
+                  fontSize: 15,
                 ),
               ),
             ),
@@ -962,18 +965,18 @@ class _LiveColumn extends StatelessWidget {
           deviceName ?? '未选择设备',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.bodySmall?.copyWith(fontSize: 11.5),
+          style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         for (final row in rows)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 5),
+            padding: const EdgeInsets.symmetric(vertical: 7),
             child: Row(
               children: [
                 Text(
                   row.label,
                   style: theme.textTheme.bodySmall?.copyWith(
-                    fontSize: 13,
+                    fontSize: 13.5,
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
@@ -987,7 +990,7 @@ class _LiveColumn extends StatelessWidget {
                       maxLines: 1,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         fontWeight: FontWeight.w700,
-                        fontSize: 17.5,
+                        fontSize: 18.5,
                         height: 1.1,
                         color: live
                             ? scheme.onSurface
@@ -1065,7 +1068,7 @@ class CloudSummaryCard extends StatelessWidget {
         ? '--'
         : '${_fmt(snap!.mileageKm!, 1)} km';
     return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
+      padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
