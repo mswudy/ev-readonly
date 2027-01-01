@@ -48,7 +48,7 @@ class _CarHomePageState extends State<CarHomePage> {
         prefs.getInt(_wheelCircumferenceKey),
       );
     } catch (_) {
-      // Keep the built-in 1420 mm default when storage is unavailable.
+      // Keep the built-in 1402 mm (110/70-12) default when storage is unavailable.
     }
   }
 

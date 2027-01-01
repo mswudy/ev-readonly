@@ -252,7 +252,7 @@ class _WheelCalibrationSheetState extends State<_WheelCalibrationSheet> {
                 ],
                 decoration: const InputDecoration(
                   labelText: '后轮滚动周长（mm）',
-                  helperText: '默认 1420；范围 800–2200',
+                  helperText: '默认 1402（110/70-12）；范围 800–2200',
                 ),
                 onChanged: (_) {
                   if (_error != null) setState(() => _error = null);

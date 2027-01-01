@@ -14,11 +14,16 @@ const double kCarDefaultWhPerKm = 50.0;
 
 const int kCarWheelMinMm = 800;
 const int kCarWheelMaxMm = 2200;
-const int kCarDefaultWheelCircumferenceMm = 1420;
+
+/// Rear tyre on this bike is 110/70-12. Nominal circumference is ~1441 mm;
+/// the same ~0.972 loaded-rolling factor used by the other presets gives
+/// ~1402 mm. Users can override it after checking against GPS/cloud distance.
+const int kCarDefaultWheelCircumferenceMm = 1402;
 
 /// Presets for the rear tyre's estimated rolling circumference (mm).
 const List<({String label, int mm})> kCarWheelPresets =
     <({String label, int mm})>[
+      (label: '110/70-12', mm: 1402),
       (label: '100/80-12', mm: 1420),
       (label: '90/90-12', mm: 1426),
       (label: '80/90-12', mm: 1371),

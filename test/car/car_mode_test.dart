@@ -117,13 +117,37 @@ void main() {
     test(
       'speed uses RPM and wheel circumference, rejecting invalid values',
       () {
+        expect(kCarWheelPresets.first.label, '110/70-12');
+        expect(kCarWheelPresets.first.mm, 1402);
+        expect(kCarDefaultWheelCircumferenceMm, 1402);
         expect(
-          carSpeedKmh(rpm: 600, wheelCircumferenceMm: 1420),
-          closeTo(51.12, 0.01),
+          carSpeedKmh(
+            rpm: 600,
+            wheelCircumferenceMm: kCarDefaultWheelCircumferenceMm,
+          ),
+          closeTo(50.47, 0.01),
         );
-        expect(carSpeedKmh(rpm: 0, wheelCircumferenceMm: 1420), 0);
-        expect(carSpeedKmh(rpm: 2500, wheelCircumferenceMm: 1420), isNull);
-        expect(carSpeedKmh(rpm: null, wheelCircumferenceMm: 1420), isNull);
+        expect(
+          carSpeedKmh(
+            rpm: 0,
+            wheelCircumferenceMm: kCarDefaultWheelCircumferenceMm,
+          ),
+          0,
+        );
+        expect(
+          carSpeedKmh(
+            rpm: 2500,
+            wheelCircumferenceMm: kCarDefaultWheelCircumferenceMm,
+          ),
+          isNull,
+        );
+        expect(
+          carSpeedKmh(
+            rpm: null,
+            wheelCircumferenceMm: kCarDefaultWheelCircumferenceMm,
+          ),
+          isNull,
+        );
         expect(
           carSpeedKmh(rpm: 600, wheelCircumferenceMm: 800),
           closeTo(28.8, 0.01),
@@ -209,7 +233,7 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('车况'), findsOneWidget);
       expect(find.text('时速'), findsOneWidget);
-      expect(find.text('85'), findsOneWidget);
+      expect(find.text('84'), findsOneWidget);
       expect(find.text('785 W'), findsOneWidget);
       expect(find.text('77 km'), findsOneWidget);
       expect(find.text('电池保护板'), findsOneWidget);
@@ -237,10 +261,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('85'), findsOneWidget);
+      expect(find.text('84'), findsOneWidget);
 
       await tester.tap(find.text('设置'));
       await tester.pumpAndSettle();
+      expect(find.text('后轮滚动周长 1402 mm'), findsOneWidget);
       await tester.tap(find.text('车速校准'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
