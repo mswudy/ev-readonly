@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -64,6 +65,7 @@ void main() {
     test('parses a long 0x22 frame', () {
       final payload = List<int>.filled(36, 0);
       _setU16LE(payload, 0, 1500); // RPM
+      _setU16LE(payload, 2, 152); // phase-current² raw -> sqrt(152) A
       _setU16LE(payload, 6, 7914); // 79.14 V
       _setI16LE(payload, 8, 625); // 12.50 A
       _setU16LE(payload, 10, 24);
@@ -80,6 +82,7 @@ void main() {
       expect(reading, isNotNull);
       expect(reading!.rpm, 1500);
       expect(reading.rawRpm, 1500);
+      expect(reading.phaseCurrentAmps, closeTo(math.sqrt(152), 1e-9));
       expect(reading.busVoltageVolts, closeTo(79.14, 1e-9));
       expect(reading.busCurrentAmps, closeTo(12.5, 1e-9));
       expect(reading.controllerTemperatureC, 24);
@@ -143,6 +146,7 @@ void main() {
       expect(reading!.rpm, 500);
       expect(reading.rawRpm, -500);
       expect(reading.busCurrentAmps, closeTo(-5.0, 1e-9));
+      expect(reading.phaseCurrentAmps, isNull);
       expect(reading.gear, isNull);
     });
 

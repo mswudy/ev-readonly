@@ -28,6 +28,7 @@ YanyangBReading _bmsReading() => YanyangBReading(
 LingboRealtimeReading _controllerReading() => LingboRealtimeReading(
   rawRpm: 2500,
   rpm: 2500,
+  phaseCurrentAmps: 20.0,
   busVoltageVolts: 78.5,
   busCurrentAmps: 12.3,
   controllerTemperatureC: 35.0,
@@ -63,9 +64,12 @@ void main() {
 
       expect(find.text('YY-AE4S-DFE4'), findsOneWidget);
       expect(find.text('更新 14:04:43'), findsOneWidget);
+      expect(find.text('总电压'), findsOneWidget);
+      expect(find.text('78.88 V'), findsOneWidget);
+      expect(find.text('压差'), findsOneWidget);
+      expect(find.text('2 mV'), findsOneWidget);
       expect(find.text('单体电压'), findsOneWidget);
       expect(find.text('24 串'), findsOneWidget);
-      expect(find.textContaining('压差 2 mV'), findsOneWidget);
       expect(find.text('MOS 温度'), findsOneWidget);
       expect(find.text('18 °C'), findsOneWidget);
       expect(find.text('健康度 SOH'), findsOneWidget);
@@ -80,8 +84,17 @@ void main() {
       expect(find.text('24 个采样'), findsOneWidget);
       expect(find.text('最低 3.286 V'), findsOneWidget);
       expect(find.text('最高 3.288 V'), findsOneWidget);
-      expect(find.text('静置 · 电流 0.00 A'), findsOneWidget);
+      expect(find.text('运行状态'), findsOneWidget);
+      expect(find.text('静置'), findsOneWidget);
+      expect(find.text('电流 0.00 A'), findsOneWidget);
       expect(find.text('B 代只读解析'), findsOneWidget);
+
+      final tiles = tester.widgetList<MetricTile>(find.byType(MetricTile));
+      final keyLabels = tiles
+          .where((tile) => tile.emphasized)
+          .map((tile) => tile.label)
+          .toList();
+      expect(keyLabels, <String>['总电压', '压差', 'MOS 温度']);
     },
   );
 
@@ -112,7 +125,11 @@ void main() {
     expect(find.text('78.50 V'), findsOneWidget);
     expect(find.text('母线电流'), findsOneWidget);
     expect(find.text('12.30 A'), findsOneWidget);
-    expect(find.text('控制器温度'), findsOneWidget);
+    expect(find.text('相电流'), findsOneWidget);
+    expect(find.text('20.0 A'), findsOneWidget);
+    expect(find.text('推断值'), findsOneWidget);
+    expect(find.text('控制器温度'), findsNothing);
+    expect(find.text('温度'), findsOneWidget);
     expect(find.text('35 °C'), findsOneWidget);
     expect(find.text('电机温度'), findsOneWidget);
     expect(find.text('42 °C'), findsOneWidget);
@@ -121,5 +138,12 @@ void main() {
     expect(find.text('故障位'), findsOneWidget);
     expect(find.text('无'), findsOneWidget);
     expect(find.text('只读查询 0x20 / 0x22 · 未写入任何参数'), findsOneWidget);
+
+    final tiles = tester.widgetList<MetricTile>(find.byType(MetricTile));
+    final keyLabels = tiles
+        .where((tile) => tile.emphasized)
+        .map((tile) => tile.label)
+        .toList();
+    expect(keyLabels, <String>['母线电压', '母线电流', '相电流', '温度']);
   });
 }

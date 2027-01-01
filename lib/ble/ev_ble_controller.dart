@@ -1109,6 +1109,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       'RPM=${reading.rpm} '
           '母线=${reading.busVoltageVolts?.toStringAsFixed(2) ?? '--'}V/'
           '${reading.busCurrentAmps?.toStringAsFixed(2) ?? '--'}A '
+          '相电流=${reading.phaseCurrentAmps?.toStringAsFixed(2) ?? '--'}A(推断) '
           '控制器温度=${reading.controllerTemperatureC?.toStringAsFixed(0) ?? '--'}℃ '
           '电机温度=${reading.motorTemperatureC?.toStringAsFixed(0) ?? '--'}℃ '
           '挡位=${reading.gear ?? '--'} '

@@ -152,23 +152,10 @@ class _RidePageState extends State<RidePage> {
                             label: 'BMS 实时',
                             icon: Icons.bolt_rounded,
                           )
-                        : (battery != null || widgets != null)
-                        ? const SourceBadge(
-                            label: '极核云端',
-                            icon: Icons.cloud_outlined,
-                            tone: SourceTone.neutral,
-                          )
                         : null,
                   ),
                   if (bms != null)
                     BmsDashboardCard(reading: bms, deviceName: ble.bmsName)
-                  else if (battery != null || widgets != null)
-                    _CloudBatteryCard(
-                      battery: battery,
-                      widgets: widgets,
-                      snap: snap,
-                      updatedAt: snap?.updatedAt,
-                    )
                   else
                     _buildMissingRow(
                       context,
@@ -178,7 +165,7 @@ class _RidePageState extends State<RidePage> {
                           ble.bmsError ??
                           (ble.bmsWanted
                               ? '正在连接并等待数据…'
-                              : '在「设置」中连接彦阳 BMS，或登录极核云端后显示云端电池数据。'),
+                              : '在「设置」中连接彦阳 BMS 后，这里显示单体电压、温度、SOH 与循环等实时数据。'),
                       isError: ble.bmsError != null,
                     ),
                   SectionHeader(
@@ -221,8 +208,6 @@ class _RidePageState extends State<RidePage> {
                     _CloudVehicleCard(
                       snap: snap,
                       widgets: widgets,
-                      lockLabel: lockLabel,
-                      chargeLabel: chargeLabel,
                       errors: <String>[
                         if (cloud.sectionErrors['home'] != null) '车辆快照',
                         if (cloud.sectionErrors['widgets'] != null) '组件数据',
@@ -331,7 +316,7 @@ class _RidePageState extends State<RidePage> {
           _OnboardingStep(
             number: '3',
             title: '一页看全',
-            subtitle: '圆环显示电量与续航；下方依次是保护板单体、控制器 RPM 与车辆的在线/锁/位置/总里程。',
+            subtitle: '圆环显示电量与续航；下方依次是保护板单体、控制器 RPM，以及极核云端的里程、位置与数据时间。',
           ),
           const SizedBox(height: 16),
           if (widget.onOpenSettings != null)
@@ -817,6 +802,37 @@ class BmsDashboardCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
+          // Key readings at a glance: pack voltage, cell delta and MOS temp.
+          Row(
+            children: [
+              Expanded(
+                child: MetricTile(
+                  label: '总电压',
+                  value: '${reading.packVoltageVolts.toStringAsFixed(2)} V',
+                  emphasized: true,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: MetricTile(
+                  label: '压差',
+                  value: cells.length >= 2
+                      ? '${((cells.reduce(math.max) - cells.reduce(math.min)) * 1000).round()} mV'
+                      : '--',
+                  emphasized: true,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: MetricTile(
+                  label: 'MOS 温度',
+                  value: _tempText(reading.mosTemperatureC),
+                  emphasized: true,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
           LayoutBuilder(
             builder: (context, constraints) {
               final tileWidth = (constraints.maxWidth - 10) / 2;
@@ -830,13 +846,6 @@ class BmsDashboardCard extends StatelessWidget {
                       label: '单体电压',
                       value: '${reading.cellCount} 串',
                       hint: _cellSummary(cells),
-                    ),
-                  ),
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: 'MOS 温度',
-                      value: _tempText(reading.mosTemperatureC),
                     ),
                   ),
                   SizedBox(
@@ -875,6 +884,13 @@ class BmsDashboardCard extends StatelessWidget {
                       valueColor: reading.alarmBits == 0 ? null : scheme.error,
                     ),
                   ),
+                  SizedBox(
+                    width: tileWidth,
+                    child: MetricTile(
+                      label: '运行状态',
+                      value: reading.operatingStateLabel,
+                    ),
+                  ),
                 ],
               );
             },
@@ -887,7 +903,7 @@ class BmsDashboardCard extends StatelessWidget {
           Row(
             children: [
               Text(
-                '${reading.operatingStateLabel} · 电流 ${reading.currentAmps.toStringAsFixed(2)} A',
+                '电流 ${reading.currentAmps.toStringAsFixed(2)} A',
                 style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
               ),
               const Spacer(),
@@ -897,111 +913,6 @@ class BmsDashboardCard extends StatelessWidget {
               ),
             ],
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CloudBatteryCard extends StatelessWidget {
-  const _CloudBatteryCard({
-    required this.battery,
-    required this.widgets,
-    required this.snap,
-    required this.updatedAt,
-  });
-
-  final ZeehoBatteryInfo? battery;
-  final ZeehoVehicleWidgets? widgets;
-  final ZeehoVehicleSnapshot? snap;
-  final DateTime? updatedAt;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final b = battery;
-    final soc = b?.socPercent ?? widgets?.socPercent ?? snap?.soc;
-    final voltage = b?.voltageVolts ?? widgets?.voltageVolts;
-    final rangeKm = b?.rangeKm ?? widgets?.rangeKm ?? snap?.rangeKm;
-    final chargeLabel = _chargeLabel(
-      b?.chargeStateText,
-      b?.charging ?? snap?.charging,
-    );
-    final tiles = <({String label, String value})>[
-      (label: '电池电量', value: soc == null ? '--' : '${_fmt(soc, 0)} %'),
-      (label: '充电状态', value: chargeLabel ?? '--'),
-      (
-        label: '电压',
-        value: voltage == null ? '--' : '${voltage.toStringAsFixed(1)} V',
-      ),
-      (
-        label: '电流',
-        value: b?.currentAmps == null
-            ? '--'
-            : '${b!.currentAmps!.toStringAsFixed(2)} A',
-      ),
-      (label: '电池温度', value: _tempText(b?.batteryTempC)),
-      (label: '续航', value: rangeKm == null ? '--' : '${_fmt(rangeKm, 0)} km'),
-      (label: '今日用电', value: _kwhText(b?.powerUseToday)),
-      (label: '本月用电', value: _kwhText(b?.powerUseMonth)),
-      (label: '本月充电量', value: _kwhText(b?.powerChargeMonth)),
-      (
-        label: '充电次数',
-        value: b?.chargeCount == null ? '--' : '${b!.chargeCount} 次',
-      ),
-    ];
-    final updated = updatedAt;
-    final timeText = updated == null ? '' : ' · ${_fmtCloudTime(updated)}';
-    return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '云端电池与充电',
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 16,
-                  ),
-                ),
-              ),
-              Text(
-                '极核云端$timeText',
-                style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final tileWidth = (constraints.maxWidth - 16) / 3;
-              return Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final tile in tiles)
-                    SizedBox(
-                      width: tileWidth,
-                      child: MetricTile(label: tile.label, value: tile.value),
-                    ),
-                ],
-              );
-            },
-          ),
-          if (b == null) ...[
-            const SizedBox(height: 10),
-            Text(
-              '极核云端暂未返回充电细项，仅显示电量、电压与续航。',
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontSize: 12,
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ],
         ],
       ),
     );
@@ -1175,59 +1086,91 @@ class ControllerDashboardCard extends StatelessWidget {
           const SizedBox(height: 14),
           LayoutBuilder(
             builder: (context, constraints) {
-              final tileWidth = (constraints.maxWidth - 10) / 2;
-              return Wrap(
-                spacing: 10,
-                runSpacing: 10,
+              final keyWidth = (constraints.maxWidth - 10) / 2;
+              final smallWidth = (constraints.maxWidth - 16) / 3;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: '母线电压',
-                      value: reading.busVoltageVolts == null
-                          ? '--'
-                          : '${reading.busVoltageVolts!.toStringAsFixed(2)} V',
-                    ),
+                  // Key readings: bus voltage/current, inferred phase current
+                  // and controller temperature.
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      SizedBox(
+                        width: keyWidth,
+                        child: MetricTile(
+                          label: '母线电压',
+                          value: reading.busVoltageVolts == null
+                              ? '--'
+                              : '${reading.busVoltageVolts!.toStringAsFixed(2)} V',
+                          emphasized: true,
+                        ),
+                      ),
+                      SizedBox(
+                        width: keyWidth,
+                        child: MetricTile(
+                          label: '母线电流',
+                          value: reading.busCurrentAmps == null
+                              ? '--'
+                              : '${reading.busCurrentAmps!.toStringAsFixed(2)} A',
+                          emphasized: true,
+                        ),
+                      ),
+                      SizedBox(
+                        width: keyWidth,
+                        child: MetricTile(
+                          label: '相电流',
+                          value: reading.phaseCurrentAmps == null
+                              ? '--'
+                              : '${reading.phaseCurrentAmps!.toStringAsFixed(1)} A',
+                          hint: '推断值',
+                          emphasized: true,
+                        ),
+                      ),
+                      SizedBox(
+                        width: keyWidth,
+                        child: MetricTile(
+                          label: '温度',
+                          value: _tempText(reading.controllerTemperatureC),
+                          hint: '控制器',
+                          emphasized: true,
+                        ),
+                      ),
+                    ],
                   ),
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: '母线电流',
-                      value: reading.busCurrentAmps == null
-                          ? '--'
-                          : '${reading.busCurrentAmps!.toStringAsFixed(2)} A',
-                    ),
-                  ),
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: '控制器温度',
-                      value: _tempText(reading.controllerTemperatureC),
-                    ),
-                  ),
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: '电机温度',
-                      value: _tempText(reading.motorTemperatureC),
-                    ),
-                  ),
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: '挡位',
-                      value: reading.gear == null ? '--' : '${reading.gear}',
-                    ),
-                  ),
-                  SizedBox(
-                    width: tileWidth,
-                    child: MetricTile(
-                      label: '故障位',
-                      value: fault == 0
-                          ? '无'
-                          : '0x${fault.toRadixString(16).toUpperCase()}',
-                      valueColor: fault == 0 ? null : scheme.error,
-                    ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      SizedBox(
+                        width: smallWidth,
+                        child: MetricTile(
+                          label: '电机温度',
+                          value: _tempText(reading.motorTemperatureC),
+                        ),
+                      ),
+                      SizedBox(
+                        width: smallWidth,
+                        child: MetricTile(
+                          label: '挡位',
+                          value: reading.gear == null
+                              ? '--'
+                              : '${reading.gear}',
+                        ),
+                      ),
+                      SizedBox(
+                        width: smallWidth,
+                        child: MetricTile(
+                          label: '故障位',
+                          value: fault == 0
+                              ? '无'
+                              : '0x${fault.toRadixString(16).toUpperCase()}',
+                          valueColor: fault == 0 ? null : scheme.error,
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               );
@@ -1252,15 +1195,11 @@ class _CloudVehicleCard extends StatelessWidget {
   const _CloudVehicleCard({
     required this.snap,
     required this.widgets,
-    required this.lockLabel,
-    required this.chargeLabel,
     required this.errors,
   });
 
   final ZeehoVehicleSnapshot? snap;
   final ZeehoVehicleWidgets? widgets;
-  final String? lockLabel;
-  final String? chargeLabel;
   final List<String> errors;
 
   @override
@@ -1275,8 +1214,6 @@ class _CloudVehicleCard extends StatelessWidget {
         ? null
         : '${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}';
     final location = hasAddress ? address : (coords ?? '--');
-    final online = snap?.online;
-    final onlineText = online == null ? '--' : (online ? '在线' : '离线');
     final mileage = snap?.mileageKm == null
         ? '--'
         : '${_fmt(snap!.mileageKm!, 1)} km';
@@ -1285,24 +1222,6 @@ class _CloudVehicleCard extends StatelessWidget {
         : _fmtCloudDateTime(snap!.updatedAt!);
 
     final rows = <({IconData icon, String label, String value, Color? color})>[
-      (
-        icon: Icons.wifi_rounded,
-        label: '在线状态',
-        value: onlineText,
-        color: online == true ? scheme.primary : null,
-      ),
-      (
-        icon: Icons.lock_outline_rounded,
-        label: '锁状态',
-        value: lockLabel ?? '--',
-        color: null,
-      ),
-      (
-        icon: Icons.battery_charging_full_rounded,
-        label: '充电状态',
-        value: chargeLabel ?? '--',
-        color: (chargeLabel == '充电中') ? scheme.primary : null,
-      ),
       (icon: Icons.route_rounded, label: '总里程', value: mileage, color: null),
       (
         icon: Icons.location_on_outlined,
@@ -1524,11 +1443,6 @@ String _tempText(double? value) {
 String _ahText(double? value) {
   if (value == null) return '--';
   return value.toStringAsFixed(1);
-}
-
-String _kwhText(double? value) {
-  if (value == null) return '--';
-  return '${_fmt(value, 2)} kWh';
 }
 
 String _cellSummary(List<double> cells) {

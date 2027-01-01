@@ -1,0 +1,149 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:evreadonly/ble/ev_ble_controller.dart';
+import 'package:evreadonly/cloud/zeeho_cloud_controller.dart';
+import 'package:evreadonly/ui/app_theme.dart';
+import 'package:evreadonly/ui/ride_page.dart';
+
+import 'cloud/cloud_test_support.dart';
+
+const String _vin = 'TESTVIN0000000001';
+
+/// Minimal cloud gateway: vehicle snapshot, widgets and battery info only.
+/// Every other account endpoint fails, which the controller must isolate
+/// without hiding the vehicle/battery data.
+MockClient _gateway() {
+  return MockClient((request) async {
+    final path = request.url.path;
+    if (path.endsWith('/vehicle/list')) {
+      return okResponse(<Object?>[
+        <String, Object?>{'vinNo': _vin, 'vehicleName': 'Test Bike'},
+      ]);
+    }
+    if (path.endsWith('/vehicleHomePageV2/$_vin')) {
+      return okResponse(<String, Object?>{
+        'vinNo': _vin,
+        'vehicleName': 'Test Bike',
+        'bmssoc': '55',
+        'hmiRidableMile': 11,
+        'onlineStatus': 'ONLINE',
+        'totalRideMile': 128.5,
+        'whetherChargeState': '0',
+        'seatLockState': 1,
+        'refreshTime': '2026-10-23 21:00:00',
+      });
+    }
+    if (path.endsWith('/vehicle/widgets/$_vin')) {
+      return okResponse(<String, Object?>{
+        'bmssoc': '69',
+        'hmiRidableMile': 33,
+        'voltage': 79.1,
+        'address': '测试地址',
+        'vehicleName': 'Widget Bike',
+      });
+    }
+    if (path.endsWith('/batteryInfo/$_vin')) {
+      return okResponse(<String, Object?>{
+        'chargeStateStr': '充电中',
+        'voltage': 79.14,
+        'current': 5.5,
+        'batteryTemp': 28,
+        'bmssoc': 64,
+        'hmiRidableMile': 55,
+        'powerUseToday': '1.2',
+        'powerUseMonth': 23.4,
+        'chargeCount': '12',
+      });
+    }
+    if (path.endsWith('/signin/count')) {
+      return okResponse(<String, Object?>{'count': 5, 'signStatus': 1});
+    }
+    return http.Response(
+      '{"code":"500","message":"unused in this test"}',
+      500,
+      headers: const {'content-type': 'application/json; charset=utf-8'},
+    );
+  });
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets(
+    'cloud-only home shows cloud once and keeps the lower cards for live BLE data',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 1700);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      FlutterSecureStorage.setMockInitialValues(<String, String>{
+        'zeeho_app_id': testAppId,
+        'zeeho_app_secret': testAppSecret,
+        'zeeho_basic': testBasic,
+        'zeeho_token': accessToken,
+        'zeeho_user_id': testUserId,
+      });
+      // Auto refresh off so no periodic timer is left running in the widget
+      // test; the refresh-on-open path still runs.
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'zeeho_auto_refresh_minutes': 0,
+      });
+      final cloud = ZeehoCloudController(httpClient: _gateway());
+      addTearDown(cloud.dispose);
+      final ble = EvBleController();
+      addTearDown(ble.dispose);
+
+      await cloud.start();
+      for (var i = 0; i < 80; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+        if (cloud.home?.snapshot != null &&
+            cloud.widgets != null &&
+            cloud.batteryInfo != null) {
+          break;
+        }
+      }
+      expect(cloud.isLoggedIn, isTrue);
+      expect(cloud.home?.snapshot, isNotNull);
+      expect(cloud.batteryInfo, isNotNull);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: RidePage(ble: ble, cloud: cloud),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+
+      // Hero gauge carries the cloud fallback values with a cloud badge.
+      expect(find.text('极核云端'), findsWidgets);
+
+      // The battery/controller sections belong to the live BLE devices. With
+      // nothing connected they show a missing state, not a second copy of the
+      // cloud battery numbers already shown in the hero.
+      expect(find.text('云端电池与充电'), findsNothing);
+      expect(find.text('电池电量'), findsNothing);
+      expect(find.text('充电状态'), findsNothing);
+      expect(find.text('电池温度'), findsNothing);
+      expect(find.text('今日用电'), findsNothing);
+      expect(find.text('本月用电'), findsNothing);
+      expect(find.text('充电次数'), findsNothing);
+      expect(find.text('保护板未连接'), findsOneWidget);
+      expect(find.text('控制器未连接'), findsOneWidget);
+
+      // The cloud vehicle card keeps only values not already shown in the
+      // hero's status line (online / lock / charging) or the gauge.
+      expect(find.text('总里程'), findsOneWidget);
+      expect(find.text('位置'), findsOneWidget);
+      expect(find.text('数据时间'), findsOneWidget);
+      expect(find.text('在线状态'), findsNothing);
+      expect(find.text('锁状态'), findsNothing);
+    },
+  );
+}

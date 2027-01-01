@@ -376,6 +376,7 @@ class MetricTile extends StatelessWidget {
     required this.value,
     this.hint,
     this.valueColor,
+    this.emphasized = false,
   });
 
   final String label;
@@ -383,12 +384,15 @@ class MetricTile extends StatelessWidget {
   final String? hint;
   final Color? valueColor;
 
+  /// Key metric: larger, heavier value that scales down instead of wrapping.
+  final bool emphasized;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return Container(
-      constraints: const BoxConstraints(minHeight: 78),
+      constraints: BoxConstraints(minHeight: emphasized ? 86 : 78),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHighest,
@@ -400,16 +404,29 @@ class MetricTile extends StatelessWidget {
         children: [
           Text(
             label,
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
+            style:
+                (emphasized
+                        ? theme.textTheme.labelMedium
+                        : theme.textTheme.labelSmall)
+                    ?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: emphasized ? FontWeight.w600 : null,
+                    ),
           ),
           const SizedBox(height: 4),
-          Text(
-            value,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w700,
-              color: valueColor,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontSize: emphasized ? 23 : null,
+                fontWeight: emphasized ? FontWeight.w800 : FontWeight.w700,
+                letterSpacing: emphasized ? -0.4 : null,
+                height: emphasized ? 1.1 : null,
+                color: valueColor,
+              ),
             ),
           ),
           if (hint != null) ...[

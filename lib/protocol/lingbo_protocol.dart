@@ -6,6 +6,7 @@
 //   the optional FFC0 AT+BOND password flow). No code is copied from it.
 
 import 'dart:convert';
+import 'dart:math' as math;
 
 class LingboProtocol {
   LingboProtocol._();
@@ -72,6 +73,12 @@ class LingboProtocol {
     final rawRpm = _i16LE(payload, 0);
     final rpm = rawRpm.abs();
 
+    // Phase current is reported as a squared raw value (u16 at payload 2).
+    // Reference: Cockpit LingboParser (MIT) derives it as sqrt(raw); the live
+    // display labels it as inferred until checked against a real ride log.
+    final phaseRaw = _u16LE(payload, 2);
+    final phaseCurrent = phaseRaw > 0 ? math.sqrt(phaseRaw.toDouble()) : null;
+
     final voltageRaw = _u16LE(payload, 6);
     final voltage = voltageRaw / 100.0;
     final currentRaw = _i16LE(payload, 8);
@@ -95,6 +102,7 @@ class LingboProtocol {
     return LingboRealtimeReading(
       rawRpm: rawRpm,
       rpm: rpm,
+      phaseCurrentAmps: phaseCurrent,
       busVoltageVolts: voltage.isFinite && voltage >= 0 && voltage <= 200
           ? voltage
           : null,
@@ -173,6 +181,7 @@ class LingboRealtimeReading {
   const LingboRealtimeReading({
     required this.rawRpm,
     required this.rpm,
+    required this.phaseCurrentAmps,
     required this.busVoltageVolts,
     required this.busCurrentAmps,
     required this.controllerTemperatureC,
@@ -187,6 +196,11 @@ class LingboRealtimeReading {
 
   /// Absolute mechanical RPM. Reverse direction is kept in [rawRpm].
   final int rpm;
+
+  /// Phase current inferred from the squared raw value at payload 2
+  /// (`sqrt(raw)`), following the public Cockpit parser. Null when the raw
+  /// value is zero. Not yet verified against our controller's live frames.
+  final double? phaseCurrentAmps;
   final double? busVoltageVolts;
   final double? busCurrentAmps;
   final double? controllerTemperatureC;
