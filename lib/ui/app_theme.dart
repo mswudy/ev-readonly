@@ -381,9 +381,9 @@ class SectionHeader extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppSpace.xs,
-        AppSpace.xl,
+        AppSpace.md,
         AppSpace.xs,
-        AppSpace.sm,
+        AppSpace.xs,
       ),
       child: Row(
         children: [

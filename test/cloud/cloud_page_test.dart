@@ -41,10 +41,23 @@ Map<String, Object?> _homeData() => <String, Object?>{
   'encryptInfo': <String, Object?>{'key': 'must-not-leak'},
 };
 
-MockClient _gateway(List<http.Request> captured) {
+MockClient _gateway(
+  List<http.Request> captured, {
+  Set<String> failPaths = const <String>{},
+}) {
   return MockClient((request) async {
     captured.add(request);
     final path = request.url.path;
+    if (failPaths.any(path.endsWith)) {
+      return http.Response(
+        jsonEncode(<String, Object?>{
+          'code': '500',
+          'message': 'partial failure',
+        }),
+        500,
+        headers: const {'content-type': 'application/json; charset=utf-8'},
+      );
+    }
     if (path.endsWith('/vehicle/list')) {
       return okResponse(<Object?>[
         <String, Object?>{'vinNo': _vin, 'vehicleName': 'Test Bike'},
@@ -380,6 +393,15 @@ void main() {
       expect(find.text('骑行统计'), findsNothing);
       expect(find.text('在线'), findsNothing);
 
+      // Credential replacement copy is unchanged; it appears when the
+      // credential card is expanded (this test saved local credentials, so
+      // the "built-in App credentials" variant is not the one shown).
+      expect(find.text('内置 App 级凭据已启用'), findsNothing);
+      await tester.tap(find.text('凭据已保存在本机钥匙串'));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('需要更换时重新填写并保存；清除会退出登录并删除令牌、手机号与设备选择。'), findsOneWidget);
+      expect(find.text('保存新凭据'), findsOneWidget);
+
       // The raw viewer header reflects the merged sources, while sensitive
       // keys (home encryptInfo, VIN-like keys) stay filtered out.
       await tester.ensureVisible(find.textContaining('更多数据（'));
@@ -613,6 +635,106 @@ void main() {
     await _tapSegment(tester, '更多');
     expect(find.text('退出登录'), findsOneWidget);
     expect(find.text(errorText), findsOneWidget);
+  });
+
+  testWidgets('a cloud notice stays above the segments across tab switches', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 5600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    _quietPrefs();
+    _loggedInStorage();
+    final controller = ZeehoCloudController(
+      httpClient: _gateway(<http.Request>[]),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: CloudPage(cloud: controller),
+      ),
+    );
+    await _pumpUntilDashboard(tester, controller);
+
+    // Re-saving the credentials sets cloud.notice without dropping the
+    // session; the notice must sit above the segment bar and survive a switch.
+    await controller.saveAppCredentials(
+      appId: testAppId,
+      appSecret: testAppSecret,
+      basic: testBasic,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(controller.isLoggedIn, isTrue);
+    expect(controller.notice, '凭据已保存到本机钥匙串。');
+    expect(find.text('凭据已保存到本机钥匙串。'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('凭据已保存到本机钥匙串。')).dy,
+      lessThan(tester.getTopLeft(find.text('概览')).dy),
+    );
+
+    await _tapSegment(tester, '电池');
+    expect(find.text('电池与充电'), findsOneWidget);
+    expect(find.text('凭据已保存到本机钥匙串。'), findsOneWidget);
+
+    await _tapSegment(tester, '更多');
+    expect(find.text('凭据已保存到本机钥匙串。'), findsOneWidget);
+  });
+
+  testWidgets('section errors stay inside their own segment', (tester) async {
+    tester.view.physicalSize = const Size(1200, 5600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    _quietPrefs();
+    _loggedInStorage();
+    final controller = ZeehoCloudController(
+      httpClient: _gateway(
+        <http.Request>[],
+        failPaths: <String>{'/batteryInfo/$_vin', '/signin/count'},
+      ),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: CloudPage(cloud: controller),
+      ),
+    );
+    await _pumpUntilDashboard(tester, controller);
+
+    // Only section-level failures: no global cloud.error banner.
+    expect(controller.error, isNull);
+    expect(
+      controller.sectionErrors.keys,
+      containsAll(<String>['battery', 'signin']),
+    );
+
+    // Overview shows the snapshot but neither section's error.
+    expect(find.text('在线'), findsOneWidget);
+    expect(find.textContaining('电池数据读取失败'), findsNothing);
+    expect(find.textContaining('签到状态读取失败'), findsNothing);
+
+    await _tapSegment(tester, '电池');
+    expect(find.text('电池与充电'), findsOneWidget);
+    expect(find.textContaining('电池数据读取失败'), findsOneWidget);
+    expect(find.textContaining('签到状态读取失败'), findsNothing);
+
+    await _tapSegment(tester, '消息积分');
+    expect(find.text('每日签到'), findsOneWidget);
+    expect(find.textContaining('签到状态读取失败'), findsOneWidget);
+    expect(find.textContaining('电池数据读取失败'), findsNothing);
+
+    await _tapSegment(tester, '更多');
+    expect(find.text('退出登录'), findsOneWidget);
+    expect(find.textContaining('电池数据读取失败'), findsNothing);
+    expect(find.textContaining('签到状态读取失败'), findsNothing);
   });
 
   testWidgets('cloud segments render at 1.3x text on a phone-sized screen', (

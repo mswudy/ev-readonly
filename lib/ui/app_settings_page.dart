@@ -85,18 +85,15 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
             return ListView(
               padding: const EdgeInsets.fromLTRB(
                 AppSpace.lg,
-                AppSpace.xs,
+                0,
                 AppSpace.lg,
-                AppSpace.xxl,
+                AppSpace.xs,
               ),
               children: [
                 const AppScreenTitle(title: '设置', subtitle: '设备、云端与诊断'),
                 const SectionHeader(title: '连接'),
                 AppCard(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpace.lg,
-                    vertical: AppSpace.xxs,
-                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg),
                   child: Column(
                     children: [
                       SettingsNavRow(
@@ -117,10 +114,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                 ),
                 const SectionHeader(title: '极核云端偏好'),
                 AppCard(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpace.lg,
-                    vertical: AppSpace.xxs,
-                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg),
                   child: Column(
                     children: [
                       SettingsSwitchRow(
@@ -139,7 +133,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                     AppSpace.xs,
-                    AppSpace.sm + 2,
+                    AppSpace.xs,
                     AppSpace.xs,
                     0,
                   ),
@@ -154,10 +148,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                 ),
                 const SectionHeader(title: '诊断与关于'),
                 AppCard(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpace.lg,
-                    vertical: AppSpace.xxs,
-                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg),
                   child: Column(
                     children: [
                       SettingsNavRow(
@@ -210,7 +201,7 @@ class _AutoRefreshRow extends StatelessWidget {
           ),
       ],
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: AppSpace.md),
+        padding: const EdgeInsets.symmetric(vertical: AppSpace.xs),
         child: Row(
           children: [
             const SettingsRoundIcon(icon: Icons.schedule_outlined),

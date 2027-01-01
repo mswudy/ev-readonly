@@ -124,4 +124,47 @@ void main() {
     // The onboarding card belongs to the (now hidden) home tab.
     expect(find.text('开始使用'), findsNothing);
   });
+
+  testWidgets(
+    'settings hub fits all six entries on a 390x844 phone with safe areas',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      // A real 390x844 iPhone: status bar / notch above, home indicator
+      // below. Without these paddings the viewport is bigger than the phone.
+      tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
+      tester.view.viewPadding = const FakeViewPadding(top: 47, bottom: 34);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPadding);
+      addTearDown(tester.view.resetViewPadding);
+
+      await tester.pumpWidget(EvReadonlyApp(ble: EvBleController()));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('设置'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // The whole hub fits: zero scroll extent, so the sixth entry (title,
+      // subtitle and card edge) is on screen without dragging.
+      final list = find.byType(ListView);
+      expect(list, findsOneWidget);
+      final position = tester
+          .state<ScrollableState>(
+            find.descendant(of: list, matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      expect(position.maxScrollExtent, 0);
+      expect(position.pixels, 0);
+      final listBottom = tester.getBottomLeft(list).dy;
+      expect(
+        tester.getBottomLeft(find.text('关于与只读声明')).dy,
+        lessThanOrEqualTo(listBottom),
+      );
+      for (final entry in _hubEntries) {
+        expect(find.text(entry).hitTestable(), findsOneWidget, reason: entry);
+      }
+      expect(find.text('只读范围、隐私与本机存储').hitTestable(), findsOneWidget);
+    },
+  );
 }

@@ -50,7 +50,7 @@ class SettingsSwitchRow extends StatelessWidget {
     final scheme = theme.colorScheme;
     return MergeSemantics(
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: AppSpace.md),
+        padding: const EdgeInsets.symmetric(vertical: AppSpace.xs),
         child: Row(
           children: [
             Icon(icon, size: 22, color: scheme.primary),
@@ -111,6 +111,9 @@ class SettingsNavRow extends StatelessWidget {
       button: true,
       label: summary == null ? title : '$title，$summary',
       excludeSemantics: true,
+      // excludeSemantics also drops the InkWell's tap action, so the row must
+      // carry its own: VoiceOver double-tap then activates the same callback.
+      onTap: onTap,
       child: InkWell(
         onTap: onTap,
         child: ConstrainedBox(
