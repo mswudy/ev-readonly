@@ -1,0 +1,99 @@
+import '../protocol/lingbo_protocol.dart';
+import '../protocol/yanyang_protocol.dart';
+
+/// Values shared by the offline Android car dashboard. They intentionally do
+/// not import or depend on the cloud controller: the car edition only uses
+/// live BLE readings and local preferences.
+
+/// Design capacity of this vehicle's Yanyang YY-BCU14 24S150A pack (Ah).
+/// Only a fallback until the BMS reports a live design capacity.
+const double kCarFallbackPackCapacityAh = 78.0;
+
+/// Conservative prior used until enough local riding data has been learned.
+const double kCarDefaultWhPerKm = 50.0;
+
+const int kCarWheelMinMm = 800;
+const int kCarWheelMaxMm = 2200;
+const int kCarDefaultWheelCircumferenceMm = 1420;
+
+/// Presets for the rear tyre's estimated rolling circumference (mm).
+const List<({String label, int mm})> kCarWheelPresets =
+    <({String label, int mm})>[
+      (label: '100/80-12', mm: 1420),
+      (label: '90/90-12', mm: 1426),
+      (label: '80/90-12', mm: 1371),
+    ];
+
+int sanitizeWheelCircumferenceMm(int? value) {
+  if (value == null || value < kCarWheelMinMm || value > kCarWheelMaxMm) {
+    return kCarDefaultWheelCircumferenceMm;
+  }
+  return value;
+}
+
+/// Converts controller RPM to an estimated road speed.
+///
+/// `speedKmh = |rpm| * circumferenceMm * 60 / 1_000_000`.
+/// Only 0–160 km/h is treated as valid; out-of-range samples show `--`.
+double? carSpeedKmh({required int? rpm, required int wheelCircumferenceMm}) {
+  if (rpm == null) return null;
+  final circumference = sanitizeWheelCircumferenceMm(wheelCircumferenceMm);
+  final speed = rpm.abs() * circumference * 60.0 / 1000000.0;
+  if (!speed.isFinite || speed < 0 || speed > 160) return null;
+  return speed;
+}
+
+/// Real-time power in watts, preferring the BMS on the same voltage/current
+/// source; never mixes a voltage from one device with current from the other.
+double? carPowerWatts({
+  YanyangBReading? bms,
+  LingboRealtimeReading? controller,
+}) {
+  if (bms != null) return bms.packVoltageVolts * bms.currentAmps;
+  if (controller != null &&
+      controller.busVoltageVolts != null &&
+      controller.busCurrentAmps != null) {
+    return controller.busVoltageVolts! * controller.busCurrentAmps!;
+  }
+  return null;
+}
+
+/// Remaining pack energy in kWh from BMS SOC, voltage and (fallback) capacity.
+double? carRemainingEnergyKwh({
+  required int? socPercent,
+  required double? packVoltageVolts,
+  double? designCapacityAh,
+}) {
+  if (socPercent == null || packVoltageVolts == null) return null;
+  final capacityAh = designCapacityAh ?? kCarFallbackPackCapacityAh;
+  if (capacityAh <= 0 || packVoltageVolts <= 0) return null;
+  final kwh = capacityAh * socPercent / 100.0 * packVoltageVolts / 1000.0;
+  return kwh > 0 ? kwh : null;
+}
+
+/// Estimated remaining range in whole kilometres. Local-only: if SOC or
+/// voltage is missing, returns null (the UI shows `--`, never cloud data).
+double? carEstimatedRangeKm({
+  required int? socPercent,
+  required double? packVoltageVolts,
+  double? designCapacityAh,
+  double whPerKm = kCarDefaultWhPerKm,
+}) {
+  final kwh = carRemainingEnergyKwh(
+    socPercent: socPercent,
+    packVoltageVolts: packVoltageVolts,
+    designCapacityAh: designCapacityAh,
+  );
+  if (kwh == null || whPerKm <= 0) return null;
+  return (kwh / (whPerKm / 1000.0)).floorToDouble();
+}
+
+String carPowerText(double? watts) {
+  if (watts == null) return '--';
+  if (watts.abs() >= 1000) return '${(watts / 1000).toStringAsFixed(2)} kW';
+  return '${watts.round()} W';
+}
+
+String carRangeText(double? km) => km == null ? '--' : '${km.round()} km';
+
+String carSpeedText(double? kmh) => kmh == null ? '--' : '${kmh.round()}';

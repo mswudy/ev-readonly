@@ -1,0 +1,395 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../ble/ev_ble_controller.dart';
+import '../diagnostics/test_log.dart';
+import '../ui/app_theme.dart';
+import '../ui/bluetooth_settings_page.dart';
+import '../ui/settings_widgets.dart';
+import '../ui/test_log_page.dart';
+import 'car_metrics.dart';
+
+/// Settings hub for the offline Android car edition. Only local Bluetooth,
+/// local wheel calibration, diagnostics and the privacy note live here.
+class CarSettingsPage extends StatelessWidget {
+  const CarSettingsPage({
+    super.key,
+    required this.ble,
+    required this.wheelCircumferenceMm,
+  });
+
+  final EvBleController ble;
+  final ValueNotifier<int> wheelCircumferenceMm;
+
+  static const String _wheelPresetKey = 'ev_ride_wheel_preset';
+  static const String _wheelCircumferenceKey = 'ev_ride_wheel_circumference_mm';
+
+  Future<void> _openWheelCalibration(BuildContext context) async {
+    final choice = await showModalBottomSheet<({String preset, int mm})>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) =>
+          _WheelCalibrationSheet(initialMm: wheelCircumferenceMm.value),
+    );
+    if (choice == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_wheelPresetKey, choice.preset);
+      await prefs.setInt(_wheelCircumferenceKey, choice.mm);
+    } catch (_) {
+      // Keep the in-memory choice usable even when storage is unavailable.
+    }
+    wheelCircumferenceMm.value = choice.mm;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        ble,
+        wheelCircumferenceMm,
+        TestLog.instance,
+      ]),
+      builder: (context, _) {
+        final bms = ble.bmsName?.trim();
+        final controller = ble.controllerName?.trim();
+        final deviceSummary =
+            (bms == null || bms.isEmpty) &&
+                (controller == null || controller.isEmpty)
+            ? '尚未选择设备'
+            : '保护板 ${bms?.isNotEmpty == true ? bms : '未选'} · 控制器 ${controller?.isNotEmpty == true ? controller : '未选'}';
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpace.lg,
+            AppSpace.xs,
+            AppSpace.lg,
+            AppSpace.xxl,
+          ),
+          children: [
+            const AppScreenTitle(title: '设置', subtitle: '离线车机 · 只读数据'),
+            const SectionHeader(title: '车辆连接'),
+            AppCard(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+              child: Column(
+                children: [
+                  SettingsNavRow(
+                    icon: Icons.bluetooth_rounded,
+                    title: '蓝牙设备',
+                    subtitle: deviceSummary,
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => BluetoothSettingsPage(
+                          ble: ble,
+                          storageLabel: '安全存储',
+                        ),
+                      ),
+                    ),
+                  ),
+                  Divider(height: 1, color: theme.colorScheme.outlineVariant),
+                  SettingsNavRow(
+                    icon: Icons.speed_rounded,
+                    title: '车速校准',
+                    subtitle: '后轮滚动周长 ${wheelCircumferenceMm.value} mm',
+                    onTap: () => _openWheelCalibration(context),
+                  ),
+                ],
+              ),
+            ),
+            const SectionHeader(title: '诊断与关于'),
+            AppCard(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+              child: Column(
+                children: [
+                  SettingsNavRow(
+                    icon: Icons.receipt_long_rounded,
+                    title: '测试记录',
+                    subtitle: '${TestLog.instance.count} 行 · 仅保存在本机',
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const TestLogPage(),
+                      ),
+                    ),
+                  ),
+                  Divider(height: 1, color: theme.colorScheme.outlineVariant),
+                  SettingsNavRow(
+                    icon: Icons.info_outline_rounded,
+                    title: '关于与只读声明',
+                    subtitle: '纯本地、只读、隐私边界',
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const CarAboutPage(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: AppSpace.lg),
+            Text(
+              '车机模式不登录极核账号、不请求云端数据；所有数据都保存在本机。',
+              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _WheelCalibrationSheet extends StatefulWidget {
+  const _WheelCalibrationSheet({required this.initialMm});
+
+  final int initialMm;
+
+  @override
+  State<_WheelCalibrationSheet> createState() => _WheelCalibrationSheetState();
+}
+
+class _WheelCalibrationSheetState extends State<_WheelCalibrationSheet> {
+  late String _preset;
+  late final TextEditingController _customController;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final match = kCarWheelPresets
+        .where((p) => p.mm == widget.initialMm)
+        .toList();
+    if (match.isNotEmpty) {
+      _preset = match.first.label;
+      _customController = TextEditingController(text: '${widget.initialMm}');
+    } else {
+      _preset = 'custom';
+      _customController = TextEditingController(text: '${widget.initialMm}');
+    }
+  }
+
+  @override
+  void dispose() {
+    _customController.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    if (_preset == 'custom') {
+      final mm = int.tryParse(_customController.text.trim());
+      if (mm == null || mm < kCarWheelMinMm || mm > kCarWheelMaxMm) {
+        setState(() {
+          _error = '请输入 $kCarWheelMinMm–$kCarWheelMaxMm 之间的整数（mm）';
+        });
+        return;
+      }
+      Navigator.of(context).pop((preset: 'custom', mm: mm));
+      return;
+    }
+    final preset = kCarWheelPresets.firstWhere((p) => p.label == _preset);
+    Navigator.of(context).pop((preset: preset.label, mm: preset.mm));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpace.lg,
+          AppSpace.xs,
+          AppSpace.lg,
+          AppSpace.xl,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '车速校准',
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontSize: 22,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: AppSpace.sm),
+            Text(
+              '时速由控制器转速 × 后轮滚动周长换算，是估算值，不是原车表显。载重、胎压和磨损会带来约 ±2–3% 误差。',
+              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
+            ),
+            const SizedBox(height: AppSpace.md),
+            for (final p in kCarWheelPresets)
+              _WheelOptionTile(
+                label: '${p.label} 后胎',
+                detail: '${p.mm} mm',
+                selected: _preset == p.label,
+                onTap: () => setState(() {
+                  _preset = p.label;
+                  _customController.text = '${p.mm}';
+                  _error = null;
+                }),
+              ),
+            _WheelOptionTile(
+              label: '自定义…',
+              detail: '$kCarWheelMinMm–$kCarWheelMaxMm mm',
+              selected: _preset == 'custom',
+              onTap: () => setState(() {
+                _preset = 'custom';
+                _error = null;
+              }),
+            ),
+            if (_preset == 'custom') ...[
+              const SizedBox(height: AppSpace.sm),
+              TextField(
+                controller: _customController,
+                keyboardType: TextInputType.number,
+                inputFormatters: <TextInputFormatter>[
+                  FilteringTextInputFormatter.digitsOnly,
+                ],
+                decoration: const InputDecoration(
+                  labelText: '后轮滚动周长（mm）',
+                  helperText: '默认 1420；范围 800–2200',
+                ),
+                onChanged: (_) {
+                  if (_error != null) setState(() => _error = null);
+                },
+              ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: AppSpace.sm),
+              Text(
+                _error!,
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
+              ),
+            ],
+            const SizedBox(height: AppSpace.lg),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('取消'),
+                  ),
+                ),
+                const SizedBox(width: AppSpace.md),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _save,
+                    child: const Text('保存'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WheelOptionTile extends StatelessWidget {
+  const _WheelOptionTile({
+    required this.label,
+    required this.detail,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final String detail;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '$label，$detail',
+      excludeSemantics: true,
+      onTap: onTap,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpace.xs),
+            child: Row(
+              children: [
+                Icon(
+                  selected
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.radio_button_off_rounded,
+                  color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: AppSpace.sm),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: theme.textTheme.bodyLarge?.copyWith(fontSize: 16),
+                  ),
+                ),
+                Text(
+                  detail,
+                  style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class CarAboutPage extends StatelessWidget {
+  const CarAboutPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('关于与只读声明')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpace.lg,
+            AppSpace.md,
+            AppSpace.lg,
+            AppSpace.xxl,
+          ),
+          children: [
+            const SectionHeader(title: '只读与隐私'),
+            AppCard(
+              child: Text(
+                '只通过蓝牙只读获取彦阳保护板与凌博控制器的数据；不控制车辆、不写入参数、不连接互联网、不上传任何数据。',
+                style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
+              ),
+            ),
+            const SectionHeader(title: '本地存储'),
+            AppCard(
+              child: Text(
+                '凌博连接密码只保存在本机安全存储，不写入日志。测试记录仅保存在本机，不记录密码、验证码或账号 token。',
+                style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
+              ),
+            ),
+            const SectionHeader(title: '纯车机模式'),
+            AppCard(
+              child: Text(
+                '打开即进入本地仪表。数据只来自车辆蓝牙；设备未连接时显示 --，不会用云端数据回退。',
+                style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

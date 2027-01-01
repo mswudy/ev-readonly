@@ -1,0 +1,263 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:evreadonly/ble/ev_ble_controller.dart';
+import 'package:evreadonly/car/car_app.dart';
+import 'package:evreadonly/car/car_metrics.dart';
+import 'package:evreadonly/diagnostics/test_log.dart';
+import 'package:evreadonly/protocol/lingbo_protocol.dart';
+import 'package:evreadonly/protocol/yanyang_protocol.dart';
+
+class _FakeBle extends EvBleController {
+  _FakeBle({
+    this._bms,
+    this._controller,
+    this._bmsPhase = LinkPhase.idle,
+    this._controllerPhase = LinkPhase.idle,
+    this._bmsName,
+    this._controllerName,
+  });
+
+  final YanyangBReading? _bms;
+  final LingboRealtimeReading? _controller;
+  final LinkPhase _bmsPhase;
+  final LinkPhase _controllerPhase;
+  final String? _bmsName;
+  final String? _controllerName;
+
+  @override
+  YanyangBReading? get bmsReading => _bms;
+
+  @override
+  LingboRealtimeReading? get controllerReading => _controller;
+
+  @override
+  LinkPhase get bmsPhase => _bmsPhase;
+
+  @override
+  LinkPhase get controllerPhase => _controllerPhase;
+
+  @override
+  String? get bmsName => _bmsName;
+
+  @override
+  String? get controllerName => _controllerName;
+
+  @override
+  String? get bmsId => _bmsName == null ? null : 'bms-id';
+
+  @override
+  String? get controllerId => _controllerName == null ? null : 'controller-id';
+
+  @override
+  bool get bmsWanted => false;
+
+  @override
+  bool get controllerWanted => false;
+
+  @override
+  bool get autoConnect => true;
+
+  @override
+  Future<void> start() async {}
+}
+
+YanyangBReading _bms() => YanyangBReading(
+  model: 'YY-BCU14',
+  cellCount: 24,
+  packVoltageVolts: 78.5,
+  currentAmps: 10,
+  rawCurrentAmps: 10,
+  socPercent: 63,
+  sohPercent: 99,
+  designCapacityAh: 78,
+  remainingCapacityAh: 78,
+  cycles: 35,
+  cellVoltages: List<double?>.generate(24, (_) => 3.286),
+  mosTemperatureC: 18,
+  stateCode: 0,
+  alarmBits: 0,
+  stateWord: 0,
+  updatedAt: DateTime(2027, 1, 1, 12),
+);
+
+LingboRealtimeReading _controller({int rpm = 1000}) => LingboRealtimeReading(
+  rawRpm: rpm,
+  rpm: rpm,
+  phaseCurrentAmps: 12.3,
+  busVoltageVolts: 78.2,
+  busCurrentAmps: 5,
+  controllerTemperatureC: 30,
+  motorTemperatureC: 35,
+  faultBits: 0,
+  gear: 2,
+  payloadLength: 32,
+  updatedAt: DateTime(2027, 1, 1, 12),
+);
+
+Future<void> _phone(WidgetTester tester, Size size) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await TestLog.instance.clear();
+  });
+
+  group('car metrics', () {
+    test(
+      'speed uses RPM and wheel circumference, rejecting invalid values',
+      () {
+        expect(
+          carSpeedKmh(rpm: 600, wheelCircumferenceMm: 1420),
+          closeTo(51.12, 0.01),
+        );
+        expect(carSpeedKmh(rpm: 0, wheelCircumferenceMm: 1420), 0);
+        expect(carSpeedKmh(rpm: 2500, wheelCircumferenceMm: 1420), isNull);
+        expect(carSpeedKmh(rpm: null, wheelCircumferenceMm: 1420), isNull);
+        expect(
+          carSpeedKmh(rpm: 600, wheelCircumferenceMm: 800),
+          closeTo(28.8, 0.01),
+        );
+      },
+    );
+
+    test('range is local-only and needs BMS SOC and voltage', () {
+      expect(carEstimatedRangeKm(socPercent: 63, packVoltageVolts: 78.5), 77);
+      expect(
+        carEstimatedRangeKm(socPercent: null, packVoltageVolts: 78.5),
+        isNull,
+      );
+      expect(
+        carEstimatedRangeKm(socPercent: 63, packVoltageVolts: null),
+        isNull,
+      );
+    });
+
+    test('power prefers BMS and never mixes voltage and current sources', () {
+      final bms = _bms();
+      final controller = _controller();
+      expect(carPowerWatts(bms: bms, controller: controller), 785);
+      expect(carPowerWatts(bms: null, controller: controller), 391);
+      expect(carPowerWatts(bms: null, controller: null), isNull);
+    });
+  });
+
+  group('offline car UI', () {
+    test('Android entry point selects the offline car app', () {
+      final main = File('lib/main.dart').readAsStringSync();
+      expect(main, contains('Platform.isAndroid ? CarApp'));
+    });
+
+    testWidgets('portrait dashboard is local-only and has no cloud entry', (
+      tester,
+    ) async {
+      await _phone(tester, const Size(393, 851));
+      await tester.pumpWidget(CarApp(ble: _FakeBle()));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('车况'), findsOneWidget);
+      expect(find.text('时速'), findsOneWidget);
+      expect(find.text('连接车辆'), findsOneWidget);
+      expect(find.text('前往设置'), findsOneWidget);
+      expect(find.text('纯本地 · 不联网'), findsOneWidget);
+      expect(find.text('极核云端'), findsNothing);
+      expect(find.text('连接极核账号'), findsNothing);
+      expect(find.text('自动签到'), findsNothing);
+      expect(find.text('钥匙串'), findsNothing);
+
+      await tester.tap(find.text('设置'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('蓝牙设备'), findsOneWidget);
+      expect(find.text('车速校准'), findsOneWidget);
+      expect(find.text('测试记录'), findsOneWidget);
+      expect(find.text('关于与只读声明'), findsOneWidget);
+      expect(find.text('极核云端账号'), findsNothing);
+      expect(find.text('自动签到'), findsNothing);
+      expect(find.text('自动刷新云端数据'), findsNothing);
+    });
+
+    testWidgets('landscape has a horizontal dashboard and rail navigation', (
+      tester,
+    ) async {
+      await _phone(tester, const Size(851, 393));
+      await tester.pumpWidget(
+        CarApp(
+          ble: _FakeBle(
+            bms: _bms(),
+            controller: _controller(),
+            bmsPhase: LinkPhase.active,
+            controllerPhase: LinkPhase.active,
+            bmsName: 'YY-TEST',
+            controllerName: 'LBMC-TEST',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('车况'), findsOneWidget);
+      expect(find.text('时速'), findsOneWidget);
+      expect(find.text('85'), findsOneWidget);
+      expect(find.text('785 W'), findsOneWidget);
+      expect(find.text('77 km'), findsOneWidget);
+      expect(find.text('电池保护板'), findsOneWidget);
+      expect(find.text('控制器'), findsOneWidget);
+
+      await tester.tap(find.text('设置'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('蓝牙设备'), findsOneWidget);
+      expect(find.text('车速校准'), findsOneWidget);
+    });
+
+    testWidgets('wheel calibration changes the live speed estimate', (
+      tester,
+    ) async {
+      await _phone(tester, const Size(393, 851));
+      await tester.pumpWidget(
+        CarApp(
+          ble: _FakeBle(
+            bms: _bms(),
+            controller: _controller(),
+            bmsPhase: LinkPhase.active,
+            controllerPhase: LinkPhase.active,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('85'), findsOneWidget);
+
+      await tester.tap(find.text('设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('车速校准'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('90/90-12 后胎'), findsOneWidget);
+      await tester.tap(find.text('90/90-12 后胎'));
+      await tester.pump();
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getInt('ev_ride_wheel_circumference_mm'), 1426);
+      expect(prefs.getString('ev_ride_wheel_preset'), '90/90-12');
+      expect(find.text('后轮滚动周长 1426 mm'), findsOneWidget);
+
+      await tester.tap(find.text('骑行'));
+      await tester.pumpAndSettle();
+      expect(find.text('86'), findsOneWidget);
+    });
+  });
+}

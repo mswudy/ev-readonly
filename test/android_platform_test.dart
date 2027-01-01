@@ -121,6 +121,7 @@ void main() {
       expect(activity, contains('POST_NOTIFICATIONS'));
       expect(activity, contains('requestPermissions'));
       expect(activity, contains('startForegroundService'));
+      expect(activity, contains('FLAG_KEEP_SCREEN_ON'));
     });
   });
 

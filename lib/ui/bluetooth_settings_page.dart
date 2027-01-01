@@ -9,9 +9,14 @@ import 'settings_widgets.dart';
 /// It keeps the same read-only connection management as before: auto-connect,
 /// device selection, the 6-digit Bond password, scan results and actions.
 class BluetoothSettingsPage extends StatefulWidget {
-  const BluetoothSettingsPage({super.key, required this.ble});
+  const BluetoothSettingsPage({
+    super.key,
+    required this.ble,
+    this.storageLabel = '钥匙串',
+  });
 
   final EvBleController ble;
+  final String storageLabel;
 
   @override
   State<BluetoothSettingsPage> createState() => _BluetoothSettingsPageState();
@@ -146,7 +151,7 @@ class _BluetoothSettingsPageState extends State<BluetoothSettingsPage> {
               labelText: '凌博连接密码（6 位数字）',
               hintText: ble.hasControllerPassword
                   ? '已保存，留空沿用；输入则替换'
-                  : '输入后仅保存在本机钥匙串',
+                  : '输入后仅保存在本机${widget.storageLabel}',
               helperText: ble.hasControllerPassword
                   ? '已保存 6 位密码，仅用于本机 AT+BOND 认证。'
                   : '密码不会写入日志或上传。',

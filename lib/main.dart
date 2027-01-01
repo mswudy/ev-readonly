@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,15 +7,17 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import 'background/background_tasks.dart';
 import 'ble/ev_ble_controller.dart';
+import 'car/car_app.dart';
 import 'ui/app_theme.dart';
 import 'ui/home_page.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   FlutterBluePlus.setOperationQueueMode(OperationQueueMode.perDevice);
-  // Optional iOS best-effort daily sign-in (system decides if/when it runs).
+  // Optional iOS best-effort daily sign-in (Android is an offline car app).
   unawaited(_setupBackgroundTasks());
-  runApp(EvReadonlyApp(ble: EvBleController()));
+  final ble = EvBleController();
+  runApp(Platform.isAndroid ? CarApp(ble: ble) : EvReadonlyApp(ble: ble));
 }
 
 Future<void> _setupBackgroundTasks() async {
