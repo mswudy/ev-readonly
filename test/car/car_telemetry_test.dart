@@ -60,6 +60,20 @@ void main() {
     expect(t.rangeSource, '实测 40 Wh/km');
   });
 
+  test('a remaining-capacity register equal to design capacity is ignored', () {
+    final ble = FakeCarBle(
+      bms: sampleBms(updatedAt: now, soc: 57, remainingAh: 78),
+      controller: sampleController(updatedAt: now),
+    );
+    final t = CarTelemetry.from(
+      ble: ble,
+      wheelCircumferenceMm: kCarDefaultWheelCircumferenceMm,
+      now: now,
+    );
+    // 57 % × 78 Ah × 78.5 V / 50 Wh/km = 69.7 km → 69 km, not 122 km.
+    expect(t.rangeText, '69 km');
+  });
+
   test('stale BMS is hidden and power falls back to a fresh controller', () {
     final ble = FakeCarBle(
       bms: sampleBms(updatedAt: now.subtract(const Duration(seconds: 7))),

@@ -198,14 +198,25 @@ void main() {
         ),
         96,
       );
-      // Missing SOC is fine when the BMS reports remaining Ah directly.
+      // This pack's remaining-capacity register mirrors 78 Ah even at lower
+      // SOC, so SOC × design capacity must win (not the misleading 122 km).
+      expect(
+        carEstimatedRangeKm(
+          socPercent: 63,
+          packVoltageVolts: 78.5,
+          designCapacityAh: 78,
+          remainingCapacityAh: 78,
+        ),
+        77,
+      );
+      // Without SOC the range stays unknown even if remaining Ah is present.
       expect(
         carEstimatedRangeKm(
           socPercent: null,
           packVoltageVolts: 78.5,
           remainingCapacityAh: 49.1,
         ),
-        77,
+        isNull,
       );
     });
 

@@ -65,9 +65,12 @@ double? carPowerWatts({
 
 /// Remaining pack energy in kWh from BMS SOC, voltage and (fallback) capacity.
 ///
-/// When the BMS reports the remaining capacity in Ah that is used directly;
-/// otherwise SOC × design capacity (or the 78 Ah fallback) is used. Mixing a
-/// voltage from one link with a capacity from the other never happens here.
+/// The Yanyang pack in this vehicle reports its "remaining capacity" register
+/// as 78.0 Ah even at 56–58 % SOC (it mirrors the design capacity), so that
+/// field must not be trusted blindly: the SOC-derived capacity is the primary
+/// estimate, and a reported remaining Ah is only used when it is *lower* and
+/// therefore more conservative. Mixing a voltage from one link with a
+/// capacity from the other never happens here.
 double? carRemainingEnergyKwh({
   required int? socPercent,
   required double? packVoltageVolts,
@@ -75,15 +78,17 @@ double? carRemainingEnergyKwh({
   double? remainingCapacityAh,
 }) {
   if (packVoltageVolts == null || packVoltageVolts <= 0) return null;
-  double? usableAh;
-  if (remainingCapacityAh != null && remainingCapacityAh > 0) {
+  // Without SOC we intentionally return unknown: this BMS's remaining
+  // capacity register cannot stand in for it (see the note above).
+  if (socPercent == null) return null;
+  final capacityAh = designCapacityAh ?? kCarFallbackPackCapacityAh;
+  if (capacityAh <= 0) return null;
+  var usableAh = capacityAh * socPercent / 100.0;
+  if (remainingCapacityAh != null &&
+      remainingCapacityAh > 0 &&
+      remainingCapacityAh < usableAh) {
     usableAh = remainingCapacityAh;
-  } else if (socPercent != null) {
-    final capacityAh = designCapacityAh ?? kCarFallbackPackCapacityAh;
-    if (capacityAh <= 0) return null;
-    usableAh = capacityAh * socPercent / 100.0;
   }
-  if (usableAh == null || usableAh <= 0) return null;
   final kwh = usableAh * packVoltageVolts / 1000.0;
   return kwh > 0 ? kwh : null;
 }
