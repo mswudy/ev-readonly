@@ -139,7 +139,7 @@ class _CloudPageState extends State<CloudPage> {
             children.add(
               _InfoBanner(
                 text:
-                    '云数据来自极核官方接口：只在打开 App 或手动刷新时请求，'
+                    '云数据来自极核官方接口：仅在 App 前台刷新（打开 / 回到前台 / 手动 / 已设的自动间隔），'
                     '不控车、不标已读、不后台轮询。登录可能顶掉官方 App（单会话）。',
               ),
             );

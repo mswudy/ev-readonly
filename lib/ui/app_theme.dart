@@ -9,12 +9,29 @@ const Color kHeroWarning = Color(0xFFFFB454);
 const Color kHeroText = Color(0xFFF5FBFA);
 const Color kHeroMuted = Color(0xB3F5FBFA);
 
+/// Spacing scale (4 pt base) shared by the top-level screens. Using the named
+/// steps keeps tight groups tight and large gaps deliberate instead of a
+/// stream of one-off 10/12/14 values.
+class AppSpace {
+  AppSpace._();
+
+  static const double xxs = 2;
+  static const double xs = 4;
+  static const double sm = 8;
+  static const double md = 12;
+  static const double lg = 16;
+  static const double xl = 20;
+  static const double xxl = 24;
+}
+
 /// Apple-HIG-inspired grouped theme: system-grouped background, white (or
 /// charcoal) cards without heavy shadows, semantic label colors, restrained
 /// teal accent, tabular-friendly large numerals and 44 pt controls.
 ThemeData buildAppTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
-  final accent = dark ? const Color(0xFF63D8CB) : const Color(0xFF0E8F85);
+  // Light-mode accent is slightly deeper than the first pass (#0E8F85) so
+  // white button text and accent text clear 4.5:1 on white / grouped grey.
+  final accent = dark ? const Color(0xFF63D8CB) : const Color(0xFF0B7A72);
   final onAccent = dark ? const Color(0xFF00352F) : Colors.white;
   final bg = dark ? const Color(0xFF000000) : const Color(0xFFF2F2F7);
   final card = dark ? const Color(0xFF1C1C1E) : Colors.white;
@@ -44,11 +61,11 @@ ThemeData buildAppTheme(Brightness brightness) {
     onPrimaryContainer: dark
         ? const Color(0xFFC5F5EE)
         : const Color(0xFF06413B),
-    secondary: dark ? const Color(0xFF64D2FF) : const Color(0xFF007AFF),
+    secondary: dark ? const Color(0xFF64D2FF) : const Color(0xFF0063D6),
     onSecondary: Colors.white,
     secondaryContainer: fill,
     onSecondaryContainer: label,
-    tertiary: dark ? const Color(0xFF64D2FF) : const Color(0xFF007AFF),
+    tertiary: dark ? const Color(0xFF64D2FF) : const Color(0xFF0063D6),
     onTertiary: Colors.white,
     tertiaryContainer: dark ? const Color(0xFF123246) : const Color(0xFFE1F0FF),
     onTertiaryContainer: dark
@@ -266,27 +283,91 @@ class AppCard extends StatelessWidget {
         boxShadow: Theme.of(context).brightness == Brightness.light
             ? <BoxShadow>[
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.045),
-                  blurRadius: 16,
-                  offset: const Offset(0, 6),
+                  color: Colors.black.withValues(alpha: 0.04),
+                  blurRadius: 14,
+                  offset: const Offset(0, 4),
                 ),
               ]
             : null,
       ),
       child: Material(
         color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(radius),
-          child: Padding(padding: padding, child: child),
-        ),
+        child: onTap == null
+            ? Padding(padding: padding, child: child)
+            : InkWell(
+                onTap: onTap,
+                borderRadius: BorderRadius.circular(radius),
+                child: Padding(padding: padding, child: child),
+              ),
       ),
     );
     return margin == null ? card : Padding(padding: margin!, child: card);
   }
 }
 
-/// Section heading above a grouped card.
+/// Large title of a top-level screen: 32 pt semibold, one-line supporting
+/// subtitle, optional trailing action. The two tabs share this role so they
+/// no longer drift between 30 and 34 pt.
+class AppScreenTitle extends StatelessWidget {
+  const AppScreenTitle({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.trailing,
+  });
+
+  final String title;
+  final String? subtitle;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AppSpace.xs, AppSpace.xs, 0, 0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.headlineMedium?.copyWith(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.5,
+                    height: 1.12,
+                  ),
+                ),
+                if (subtitle != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: AppSpace.xxs + 1),
+                    child: Text(
+                      subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(fontSize: 13),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (trailing != null) ...[
+            const SizedBox(width: AppSpace.sm),
+            trailing!,
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Quiet grouped-list section heading above an [AppCard]. At 13 pt in the
+/// secondary label colour it recedes behind row titles (17 pt semibold),
+/// which is the inverse of the earlier 17 pt bold section headings.
 class SectionHeader extends StatelessWidget {
   const SectionHeader({super.key, required this.title, this.trailing});
 
@@ -296,15 +377,24 @@ class SectionHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 22, 4, 9),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.xs,
+        AppSpace.xl,
+        AppSpace.xs,
+        AppSpace.sm,
+      ),
       child: Row(
         children: [
           Expanded(
             child: Text(
               title,
-              style: theme.textTheme.titleMedium?.copyWith(
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontSize: 13,
                 fontWeight: FontWeight.w700,
+                letterSpacing: 0.2,
+                color: scheme.onSurfaceVariant,
               ),
             ),
           ),

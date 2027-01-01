@@ -56,7 +56,6 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Scaffold(
       body: SafeArea(
         bottom: false,
@@ -68,26 +67,14 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
           ]),
           builder: (context, _) {
             return ListView(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+              padding: const EdgeInsets.fromLTRB(
+                AppSpace.lg,
+                AppSpace.xs,
+                AppSpace.lg,
+                AppSpace.xxl,
+              ),
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 10, 4, 2),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '设置',
-                        style: theme.textTheme.headlineMedium?.copyWith(
-                          fontSize: 34,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.7,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text('蓝牙设备、极核云端与诊断', style: theme.textTheme.bodySmall),
-                    ],
-                  ),
-                ),
+                const AppScreenTitle(title: '设置', subtitle: '蓝牙设备、极核云端与诊断'),
                 const SectionHeader(title: '蓝牙设备'),
                 _buildDevicesCard(context),
                 const SectionHeader(title: '极核云端'),
@@ -116,75 +103,94 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
       color: scheme.error,
       fontSize: 12.5,
     );
+    final hintStyle = theme.textTheme.bodySmall?.copyWith(fontSize: 12.5);
+    // Two-up icon buttons are tight at 16 pt on a 390 pt screen. When the
+    // user's text size makes them too wide, stack them instead of clipping.
+    final largeText = MediaQuery.textScalerOf(context).scale(16) > 18.5;
+    final scanButton = OutlinedButton.icon(
+      onPressed: ble.isScanning ? ble.stopScan : ble.startScan,
+      icon: ble.isScanning
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.bluetooth_searching_rounded, size: 20),
+      label: Text(ble.isScanning ? '停止扫描' : '扫描附近蓝牙'),
+    );
+    final connectButton = FilledButton.icon(
+      onPressed: canConnect ? _connect : null,
+      icon: const Icon(Icons.link_rounded, size: 20),
+      label: const Text('连接已选设备'),
+    );
     return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.lg,
+        AppSpace.xs,
+        AppSpace.lg,
+        AppSpace.lg,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _SwitchRow(
             icon: Icons.bluetooth_connected_rounded,
             title: '自动连接已选设备',
-            subtitle: '打开 App 时自动连接上次选择的设备；回到前台时恢复正在进行的连接',
+            subtitle: '打开 App 或回到前台时，自动连接上次选择的设备',
             value: ble.autoConnect,
             onChanged: (value) => ble.setAutoConnect(value),
           ),
           Divider(height: 1, color: scheme.outlineVariant),
-          const SizedBox(height: 14),
+          const SizedBox(height: AppSpace.md),
           _DeviceRow(
             icon: Icons.battery_charging_full_rounded,
             role: '彦阳 BMS',
             name: ble.bmsName,
-            detail: 'YY-AE4S-DFE4 候选 · FFE0/FFE1/FFE2',
+            detail: 'FFE0/FFE1/FFE2',
             phase: ble.bmsPhase,
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: AppSpace.md),
           _DeviceRow(
             icon: Icons.speed_rounded,
             role: '凌博控制器',
             name: ble.controllerName,
-            detail: 'LBMC-87078F 候选 · FFF0/FFC0',
+            detail: 'FFF0/FFC0',
             phase: ble.controllerPhase,
           ),
           if (ble.bmsError != null) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: AppSpace.sm),
             Text('彦阳 BMS：${ble.bmsError}', style: errorStyle),
           ],
           if (ble.controllerError != null) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: AppSpace.sm),
             Text('凌博控制器：${ble.controllerError}', style: errorStyle),
           ],
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: ble.isScanning
-                      ? ble.stopScan
-                      : linked
-                      ? null
-                      : ble.startScan,
-                  icon: ble.isScanning
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.bluetooth_searching_rounded, size: 20),
-                  label: Text(ble.isScanning ? '停止扫描' : '扫描附近蓝牙'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: canConnect ? _connect : null,
-                  icon: const Icon(Icons.link_rounded, size: 20),
-                  label: const Text('连接已选设备'),
-                ),
-              ),
-            ],
+          const SizedBox(height: AppSpace.lg),
+          Divider(height: 1, color: scheme.outlineVariant),
+          const SizedBox(height: AppSpace.md),
+          TextField(
+            controller: _passwordController,
+            obscureText: true,
+            keyboardType: TextInputType.number,
+            maxLength: 6,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(
+              labelText: '凌博连接密码（6 位数字）',
+              hintText: ble.hasControllerPassword
+                  ? '已保存，留空沿用；输入则替换'
+                  : '输入后仅保存在本机钥匙串',
+              helperText: ble.hasControllerPassword
+                  ? '已保存 6 位密码，仅用于本机 AT+BOND 认证。'
+                  : '密码不会写入日志或上传。',
+              prefixIcon: const Icon(Icons.lock_outline_rounded),
+              counterText: '',
+            ),
           ),
+          const SizedBox(height: AppSpace.sm),
+          Text('连接失败时请确认凌博 App 的“加密连接”已开启、密码为 6 位数字。', style: hintStyle),
+          const SizedBox(height: AppSpace.lg),
           if (linked) ...[
-            const SizedBox(height: 10),
             OutlinedButton.icon(
               onPressed: ble.isScanning ? null : ble.disconnect,
               style: OutlinedButton.styleFrom(
@@ -194,33 +200,43 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
               icon: const Icon(Icons.link_off_rounded, size: 20),
               label: const Text('断开连接并清空读数'),
             ),
-            const SizedBox(height: 6),
-            Text(
-              '连接中/已连接。要重新扫描或改选设备，请先断开连接。',
-              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
+            const SizedBox(height: AppSpace.sm),
+            Text('已连接或正在连接。要扫描或改选设备，请先断开。', style: hintStyle),
+          ] else if (largeText)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                scanButton,
+                const SizedBox(height: AppSpace.sm),
+                connectButton,
+              ],
+            )
+          else
+            Row(
+              children: [
+                Expanded(child: scanButton),
+                const SizedBox(width: 10),
+                Expanded(child: connectButton),
+              ],
             ),
-          ],
           if (ble.setupError != null) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: AppSpace.sm),
             Text(ble.setupError!, style: errorStyle),
           ],
           if (ble.scanError != null) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: AppSpace.sm),
             Text(ble.scanError!, style: errorStyle),
           ],
           if (ble.isScanning && results.isEmpty) ...[
-            const SizedBox(height: 10),
-            Text(
-              '正在扫描…请确认手机蓝牙已打开，并让车辆/保护板处于唤醒状态。',
-              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
-            ),
+            const SizedBox(height: AppSpace.sm),
+            Text('正在扫描…请确认手机蓝牙已打开，并让车辆/保护板处于唤醒状态。', style: hintStyle),
           ],
           if (results.isNotEmpty) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: AppSpace.md),
             Divider(height: 1, color: scheme.outlineVariant),
             for (final device in results)
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
+                padding: const EdgeInsets.symmetric(vertical: AppSpace.xxs),
                 child: Row(
                   children: [
                     Expanded(
@@ -233,7 +249,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          const SizedBox(height: 2),
+                          const SizedBox(height: AppSpace.xxs),
                           Text(
                             'RSSI ${device.rssi} dBm'
                             '${device.services.isEmpty ? '' : ' · 服务 ${device.services.take(3).join('/')}'}'
@@ -271,38 +287,13 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
               ),
           ],
           if (ble.isScanning || results.isNotEmpty) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: AppSpace.xs + AppSpace.xxs),
             Text(
-              '找不到凌博？请先彻底退出官方凌博 App（避免它占用连接），点亮车辆仪表后再扫描；'
+              '找不到凌博？请先退出官方凌博 App（避免占用连接），点亮车辆仪表后再扫描；'
               '控制器也可能显示为“未命名设备”，可按 FFF0 服务线索在右侧菜单手动设角色。',
-              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
+              style: hintStyle,
             ),
           ],
-          const SizedBox(height: 16),
-          TextField(
-            controller: _passwordController,
-            obscureText: true,
-            keyboardType: TextInputType.number,
-            maxLength: 6,
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: InputDecoration(
-              labelText: '凌博连接密码（6 位数字）',
-              hintText: ble.hasControllerPassword
-                  ? '已安全保存，可留空；输入则替换'
-                  : '输入后仅保存在本机钥匙串',
-              helperText: ble.hasControllerPassword
-                  ? '已保存 6 位密码，连接时会用于 AT+BOND 认证。'
-                  : '密码不会写入日志或上传。',
-              prefixIcon: const Icon(Icons.lock_outline_rounded),
-              counterText: '',
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '首次连接若提示密码或数据超时：请确认凌博 App 的“加密连接”已开启，且密码恰好为 6 位数字。',
-            style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
-          ),
         ],
       ),
     );
@@ -316,7 +307,12 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
         ? '已登录${nickname == null ? '' : ' · $nickname'}'
         : (cloud.isConfigured ? '未登录 · 点击用手机号与验证码登录' : '未配置 · 点击查看并登录');
     return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.lg,
+        AppSpace.xs,
+        AppSpace.lg,
+        AppSpace.lg,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -335,9 +331,8 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                       children: [
                         Text(
                           '极核云端账号',
-                          style: theme.textTheme.bodyLarge?.copyWith(
+                          style: theme.textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.w600,
-                            fontSize: 16,
                           ),
                         ),
                         const SizedBox(height: 2),
@@ -374,9 +369,8 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                     children: [
                       Text(
                         '自动刷新云端数据',
-                        style: theme.textTheme.bodyLarge?.copyWith(
+                        style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w600,
-                          fontSize: 16,
                         ),
                       ),
                       const SizedBox(height: 2),
@@ -446,7 +440,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return AppCard(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       onTap: _openTestLog,
       child: Row(
         children: [
@@ -458,9 +452,8 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
               children: [
                 Text(
                   '测试记录',
-                  style: theme.textTheme.bodyLarge?.copyWith(
+                  style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w600,
-                    fontSize: 16,
                   ),
                 ),
                 const SizedBox(height: 2),
@@ -495,7 +488,9 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
               const SizedBox(width: 8),
               Text(
                 '只读与隐私',
-                style: theme.textTheme.titleSmall?.copyWith(fontSize: 16),
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ],
           ),
@@ -524,13 +519,13 @@ class _RoundIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Container(
-      width: 38,
-      height: 38,
+      width: 40,
+      height: 40,
       decoration: BoxDecoration(
         color: scheme.primaryContainer,
         shape: BoxShape.circle,
       ),
-      child: Icon(icon, size: 20, color: scheme.onPrimaryContainer),
+      child: Icon(icon, size: 21, color: scheme.onPrimaryContainer),
     );
   }
 }
@@ -554,35 +549,39 @@ class _SwitchRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Row(
-        children: [
-          Icon(icon, size: 22, color: scheme.primary),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 16,
+    return MergeSemantics(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpace.md),
+        child: Row(
+          children: [
+            Icon(icon, size: 22, color: scheme.primary),
+            const SizedBox(width: AppSpace.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(subtitle, style: theme.textTheme.bodySmall),
-              ],
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    style: theme.textTheme.bodySmall?.copyWith(height: 1.35),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          CupertinoSwitch(
-            value: value,
-            activeTrackColor: scheme.primary,
-            onChanged: onChanged,
-          ),
-        ],
+            const SizedBox(width: AppSpace.sm),
+            CupertinoSwitch(
+              value: value,
+              activeTrackColor: scheme.primary,
+              onChanged: onChanged,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -606,37 +605,41 @@ class _DeviceRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final hasName = name != null && name!.trim().isNotEmpty;
+    final subtitle = hasName ? '$role · $detail' : '$role · 尚未选择';
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         _RoundIcon(icon: icon),
-        const SizedBox(width: 12),
+        const SizedBox(width: AppSpace.md),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                role,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 1),
-              Text(
-                name ?? '未选择',
-                style: theme.textTheme.bodyLarge?.copyWith(
+                hasName ? name! : '未选择',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontSize: 16.5,
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 3),
               Text(
-                detail,
-                style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 12.5,
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
             ],
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: AppSpace.sm),
         LinkPhaseBadge(phase: phase),
       ],
     );

@@ -129,7 +129,7 @@ class _TestLogPageState extends State<TestLogPage> {
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 24),
                     child: Text(
-                      '暂无记录。到“设备与设置”里扫描或连接设备后会开始写入。',
+                      '暂无记录。到「设置 → 蓝牙设备」扫描或连接设备后会开始写入。',
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: colors.onSurfaceVariant,
