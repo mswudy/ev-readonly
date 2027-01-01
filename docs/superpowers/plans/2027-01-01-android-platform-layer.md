@@ -1,6 +1,8 @@
 # Android Platform Layer Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers-executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **Superseded (2027-01-01 21:19):** The user changed Android to an offline, pure car-dashboard edition. See `2027-01-01-android-car-mode.md` for the active plan. The Android cloud sign-in/INTERNET parts below are no longer in scope; generic platform work (permissions, diagnostics, foreground service, signing, CI) remains reusable.
 
 **Goal:** Make the existing Flutter app installable and runnable on the connected Android 13 phone, and provide the Android platform shell the shared ride-recorder will use.
 
