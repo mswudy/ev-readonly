@@ -1,4 +1,4 @@
-import 'dart:ui' show Size;
+﻿import 'dart:ui' show Size;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,7 +10,7 @@ void main() {
   testWidgets('home is a data dashboard; device setup lives in settings', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -48,7 +48,7 @@ void main() {
   testWidgets('bottom navigation switches to the cloud credential setup', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);

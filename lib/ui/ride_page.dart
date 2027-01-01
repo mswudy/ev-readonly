@@ -74,7 +74,7 @@ class _RidePageState extends State<RidePage> {
                   _buildLiveStrip(context),
                   const SizedBox(height: 12),
                   if (showBms)
-                    _BmsDashboardCard(
+                    BmsDashboardCard(
                       reading: bmsReading,
                       deviceName: ble.bmsName,
                     )
@@ -82,7 +82,7 @@ class _RidePageState extends State<RidePage> {
                     _buildOfflineRow(context, isBms: true),
                   const SizedBox(height: 12),
                   if (showController)
-                    _ControllerDashboardCard(
+                    ControllerDashboardCard(
                       reading: controllerReading,
                       deviceName: ble.controllerName,
                     )
@@ -327,8 +327,8 @@ class _BleStatusLine extends StatelessWidget {
 // Dashboard cards
 // -----------------------------------------------------------------------------
 
-class _BmsDashboardCard extends StatelessWidget {
-  const _BmsDashboardCard({required this.reading, this.deviceName});
+class BmsDashboardCard extends StatelessWidget {
+  const BmsDashboardCard({super.key, required this.reading, this.deviceName});
 
   final YanyangBReading reading;
   final String? deviceName;
@@ -371,27 +371,32 @@ class _BmsDashboardCard extends StatelessWidget {
                           color: colors.onSurfaceVariant,
                         ),
                       ),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(
-                            reading.packVoltageVolts.toStringAsFixed(2),
-                            style: theme.textTheme.displaySmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              height: 1.0,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 4),
-                            child: Text(
-                              'V',
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                color: colors.onSurfaceVariant,
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text(
+                              reading.packVoltageVolts.toStringAsFixed(2),
+                              style: theme.textTheme.displaySmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                height: 1.0,
                               ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 4),
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Text(
+                                'V',
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                       const SizedBox(height: 12),
                       Text(
@@ -401,17 +406,17 @@ class _BmsDashboardCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 3),
-                      Row(
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 4,
                         children: [
-                          Flexible(
-                            child: Text(
-                              '${reading.currentAmps.toStringAsFixed(2)} A',
-                              style: theme.textTheme.titleLarge?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
+                          Text(
+                            '${reading.currentAmps.toStringAsFixed(2)} A',
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
-                          const SizedBox(width: 8),
                           _MiniChip(label: reading.operatingStateLabel),
                         ],
                       ),
@@ -524,8 +529,12 @@ class _BmsDashboardCard extends StatelessWidget {
   }
 }
 
-class _ControllerDashboardCard extends StatelessWidget {
-  const _ControllerDashboardCard({required this.reading, this.deviceName});
+class ControllerDashboardCard extends StatelessWidget {
+  const ControllerDashboardCard({
+    super.key,
+    required this.reading,
+    this.deviceName,
+  });
 
   final LingboRealtimeReading reading;
   final String? deviceName;
