@@ -8,6 +8,7 @@ import '../diagnostics/test_log.dart';
 import 'car_dashboard_page.dart';
 import 'car_metrics.dart';
 import 'car_settings_page.dart';
+import 'diagnostic_uploader.dart';
 
 /// Root of the offline Android car edition.
 ///
@@ -29,6 +30,7 @@ class _CarHomePageState extends State<CarHomePage> {
 
   int _index = 0;
   late final ValueNotifier<int> _wheelCircumferenceMm;
+  late final DiagnosticUploader _diagnosticUploader;
 
   EvBleController get ble => widget.ble;
 
@@ -36,9 +38,11 @@ class _CarHomePageState extends State<CarHomePage> {
   void initState() {
     super.initState();
     _wheelCircumferenceMm = ValueNotifier<int>(kCarDefaultWheelCircumferenceMm);
+    _diagnosticUploader = DiagnosticUploader();
     ble.start();
     unawaited(_loadWheelCalibration());
     unawaited(_startTestLog());
+    unawaited(_diagnosticUploader.start());
   }
 
   Future<void> _loadWheelCalibration() async {
@@ -61,6 +65,7 @@ class _CarHomePageState extends State<CarHomePage> {
   @override
   void dispose() {
     _wheelCircumferenceMm.dispose();
+    _diagnosticUploader.dispose();
     ble.dispose();
     super.dispose();
   }
@@ -86,6 +91,7 @@ class _CarHomePageState extends State<CarHomePage> {
             CarSettingsPage(
               ble: ble,
               wheelCircumferenceMm: _wheelCircumferenceMm,
+              diagnosticUploader: _diagnosticUploader,
             ),
           ],
         );

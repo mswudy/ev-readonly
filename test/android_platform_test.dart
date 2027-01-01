@@ -10,10 +10,13 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Android platform shell', () {
-    test('manifest declares BLE and background-service permissions only', () {
+    test('manifest declares BLE, diagnostic upload and service permissions', () {
       final manifest = _read('android/app/src/main/AndroidManifest.xml');
 
-      expect(manifest, isNot(contains('android.permission.INTERNET')));
+      expect(
+        manifest,
+        contains('<uses-permission android:name="android.permission.INTERNET"'),
+      );
       expect(
         manifest,
         contains(

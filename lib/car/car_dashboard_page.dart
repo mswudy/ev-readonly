@@ -366,7 +366,7 @@ class _CarHeroCard extends StatelessWidget {
                   ),
                 ),
                 child: const Text(
-                  '纯本地 · 不联网',
+                  '纯本地 · 无云端',
                   style: TextStyle(
                     color: kHeroText,
                     fontSize: 11.5,
@@ -589,7 +589,7 @@ class _CarEmptyCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            '在设置里选择彦阳保护板和凌博控制器。数据只来自车辆蓝牙，不上传。',
+            '在设置里选择彦阳保护板和凌博控制器。仪表数据只来自车辆蓝牙，不接极核云端。',
             style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
           ),
           const SizedBox(height: 10),
@@ -622,7 +622,7 @@ class _CarFooter extends StatelessWidget {
         ),
         const SizedBox(width: 5),
         Text(
-          '纯本地 · 只读数据 · 不联网',
+          '纯本地 · 只读数据 · 无云端',
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(fontSize: 11.5),
         ),

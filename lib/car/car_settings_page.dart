@@ -9,18 +9,22 @@ import '../ui/bluetooth_settings_page.dart';
 import '../ui/settings_widgets.dart';
 import '../ui/test_log_page.dart';
 import 'car_metrics.dart';
+import 'diagnostic_uploader.dart';
 
-/// Settings hub for the offline Android car edition. Only local Bluetooth,
-/// local wheel calibration, diagnostics and the privacy note live here.
+/// Settings hub for the local-first Android car edition. Only local Bluetooth,
+/// wheel calibration, diagnostics and the optional diagnostic-log upload live
+/// here.
 class CarSettingsPage extends StatelessWidget {
   const CarSettingsPage({
     super.key,
     required this.ble,
     required this.wheelCircumferenceMm,
+    required this.diagnosticUploader,
   });
 
   final EvBleController ble;
   final ValueNotifier<int> wheelCircumferenceMm;
+  final DiagnosticUploader diagnosticUploader;
 
   static const String _wheelPresetKey = 'ev_ride_wheel_preset';
   static const String _wheelCircumferenceKey = 'ev_ride_wheel_circumference_mm';
@@ -53,6 +57,7 @@ class CarSettingsPage extends StatelessWidget {
         ble,
         wheelCircumferenceMm,
         TestLog.instance,
+        diagnosticUploader,
       ]),
       builder: (context, _) {
         final bms = ble.bmsName?.trim();
@@ -128,9 +133,35 @@ class CarSettingsPage extends StatelessWidget {
                 ],
               ),
             ),
+            const SectionHeader(title: '诊断日志上传'),
+            AppCard(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+              child: Column(
+                children: [
+                  SettingsSwitchRow(
+                    icon: Icons.cloud_upload_outlined,
+                    title: '自动上传测试记录',
+                    subtitle: diagnosticUploader.configured
+                        ? '有新日志时自动发送到你的 N1（约每 20 秒检查一次）'
+                        : '未配置上传地址或令牌',
+                    value: diagnosticUploader.enabled,
+                    onChanged: diagnosticUploader.configured
+                        ? (value) => diagnosticUploader.setEnabled(value)
+                        : (_) {},
+                  ),
+                  Divider(height: 1, color: theme.colorScheme.outlineVariant),
+                  SettingsNavRow(
+                    icon: Icons.cloud_upload_rounded,
+                    title: '立即上传测试记录',
+                    subtitle: diagnosticUploader.status,
+                    onTap: () => diagnosticUploader.uploadNow(force: true),
+                  ),
+                ],
+              ),
+            ),
             const SizedBox(height: AppSpace.lg),
             Text(
-              '车机模式不登录极核账号、不请求云端数据；所有数据都保存在本机。',
+              '车机模式不登录极核账号，仪表数据只来自车辆蓝牙；测试记录只在本机，开启上传后才会发送到你的 N1。',
               style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
             ),
           ],
@@ -369,7 +400,7 @@ class CarAboutPage extends StatelessWidget {
             const SectionHeader(title: '只读与隐私'),
             AppCard(
               child: Text(
-                '只通过蓝牙只读获取彦阳保护板与凌博控制器的数据；不控制车辆、不写入参数、不连接互联网、不上传任何数据。',
+                '只通过蓝牙只读获取彦阳保护板与凌博控制器的数据；不控制车辆、不写入参数。仪表数据不联网、不上传；只有在设置里开启诊断日志上传后，测试记录才会发送到你的 N1。',
                 style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
               ),
             ),

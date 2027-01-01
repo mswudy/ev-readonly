@@ -60,10 +60,10 @@ cd C:\dev\ev-readonly-android
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --release
+flutter build apk --release --dart-define-from-file=C:/dev/android-keys/diag-upload.json
 ```
 
-已实测通过，产物：
+`--dart-define-from-file` 会注入诊断日志上传的 N1 令牌。不带这个参数也能构建，但 App 的诊断上传会处于“未配置”状态（不联网、不上传）。已实测通过，产物：
 
 ```
 build\app\outputs\flutter-apk\app-release.apk
@@ -77,6 +77,25 @@ build\app\outputs\flutter-apk\app-release.apk
 - `android/gradle.properties` 已设 `android.overridePathCheck=true`（对原中文路径的 AGP 检查；AOT 仍要求 ASCII 路径）。
 - 旧版 `workmanager` 的 Android 自动初始化已在 `AndroidManifest.xml` 中禁用（纯车机版不用后台云端签到）；否则 release 混淆后启动会因 `WorkDatabase_Impl` 崩溃。
 - 构建输出里 KGP 插件弃用提示与 `cmdline-tools;latest` 位置不一致警告目前不影响成功构建。
+
+## 诊断日志上传（N1）
+
+车机版不接极核云端、不登录账号，但可以把 BLE 测试记录上传到你自己的 N1 用于远程排查：
+
+- 公网入口：`https://pc.tajiaozaizai.top/evlogs`（Caddy `handle_path /evlogs/*` → N1 本机 `127.0.0.1:8091`，只由 `evlogs.service` 处理，不影响远程开机服务）。
+- 数据位置：N1 上 `/var/lib/evlogs/android-car/latest.json` 和 `history/*.json`（仅 root / evlogs 可读；服务只监听 loopback）。
+- 上传与查看接口都需要 `Authorization: Bearer <token>`；`GET /health` 无需鉴权。
+- 令牌文件：`C:\dev\android-keys\evlogs-token.txt`（只在本机，不进仓库）以及 `C:\dev\android-keys\diag-upload.json`（构建时 `--dart-define-from-file` 使用）；GitHub Actions 使用同名 Secrets `EV_LOG_TOKEN`。
+- App 在「设置 → 诊断日志上传」中有“自动上传测试记录”开关与“立即上传测试记录”按钮。默认开启自动上传：启动约 4 秒后首传，之后每 20 秒检查一次，有新增日志才上传。网络/服务器不可用时保留本机日志，下个周期再试。日志内容不包含密码、验证码或 token。
+- 如不想上传：在 App 里关闭开关，或本地构建时不带 `--dart-define-from-file`。
+- 读取最新日志（本机带令牌；不会打印令牌）：
+
+```powershell
+$t = (Get-Content C:\dev\android-keys\evlogs-token.txt -Raw).Trim()
+Invoke-RestMethod -Uri 'https://pc.tajiaozaizai.top/evlogs/latest?device=android-car' -Headers @{ Authorization = "Bearer $t" } | Select-Object -ExpandProperty log
+```
+
+> 诊断上传不是极核云端：不会请求车辆云数据、不会签到，也不上传仪表数据；只有你开启时才会发送测试记录文本。
 
 ## 安装到已连接的安卓手机
 
@@ -107,5 +126,5 @@ adb pull /sdcard/Android/data/io.github.mswudy.evreadonly/files/Documents/ev-rea
 
 ## 与 CI 的关系
 
-- `.github/workflows/android-apk.yml` 在 `feat/android-port`/`main` 的相关文件推送时构建签名 release APK，并上传 `android-apk-v<version>` artifact；它读取同一组 `ANDROID_*` Secrets，**不注入极核云端凭据**。当前 Android 纯车机版不申请联网权限。
+- `.github/workflows/android-apk.yml` 在 `feat/android-port`/`main` 的相关文件推送时构建签名 release APK，并上传 `android-apk-v<version>` artifact；它读取 `ANDROID_*` Secrets 和 `EV_LOG_TOKEN`，**不注入极核云端凭据**。Android 纯车机版只在诊断日志上传时使用网络，不接极核云端。
 - 本地与 CI 使用同一份发布密钥，可直接互相覆盖安装。如果 CI 成功而本地失败，先确认是否在 ASCII 路径构建、`flutter doctor -v` 是否 OK，再看 Gradle 日志。

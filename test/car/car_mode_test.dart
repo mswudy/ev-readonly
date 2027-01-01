@@ -194,7 +194,7 @@ void main() {
       expect(find.text('时速'), findsOneWidget);
       expect(find.text('连接车辆'), findsOneWidget);
       expect(find.text('前往设置'), findsOneWidget);
-      expect(find.text('纯本地 · 不联网'), findsOneWidget);
+      expect(find.text('纯本地 · 无云端'), findsOneWidget);
       expect(find.text('极核云端'), findsNothing);
       expect(find.text('连接极核账号'), findsNothing);
       expect(find.text('自动签到'), findsNothing);
@@ -210,6 +210,14 @@ void main() {
       expect(find.text('极核云端账号'), findsNothing);
       expect(find.text('自动签到'), findsNothing);
       expect(find.text('自动刷新云端数据'), findsNothing);
+
+      await tester.scrollUntilVisible(
+        find.text('自动上传测试记录'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('自动上传测试记录'), findsOneWidget);
+      expect(find.text('立即上传测试记录'), findsOneWidget);
     });
 
     testWidgets('landscape has a horizontal dashboard and rail navigation', (

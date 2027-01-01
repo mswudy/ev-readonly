@@ -4,6 +4,10 @@
         android:name="android.hardware.bluetooth_le"
         android:required="true" />
 
+    <!-- Only used by the opt-in diagnostic-log upload to the user's own N1.
+         No ZEEHO cloud/login/refresh/telemetry is included in the car build. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Android 11 and below: legacy Bluetooth + BLE scan location permission. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />

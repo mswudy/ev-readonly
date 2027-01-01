@@ -84,7 +84,9 @@ jobs:
           EOF
 
       - name: Build release APK
-        run: flutter build apk --release
+        env:
+          EV_LOG_TOKEN: ${{ secrets.EV_LOG_TOKEN }}
+        run: flutter build apk --release --dart-define=EV_LOG_TOKEN="$EV_LOG_TOKEN"
 
       - name: Name and checksum APK
         run: |

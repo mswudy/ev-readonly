@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- Android 版不登录极核账号、不请求云端数据、不自动签到/刷新、不显示云端位置/里程/电池/胎压/续航，不创建云端控制器；Android 清单不含 `INTERNET`，不注入 `ZEEHO_*` 构建凭据，不启用 Android WorkManager 后台签到。
+- Android 版不登录极核账号、不请求云端数据、不自动签到/刷新、不显示云端位置/里程/电池/胎压/续航，不创建云端控制器；不注入 `ZEEHO_*` 构建凭据，不启用 Android WorkManager 后台签到。唯一例外是可选的**诊断日志上传**（仅 BLE 测试记录，发送到用户自己的 N1；需 `INTERNET` 与 `EV_LOG_TOKEN`，可在设置关闭）。
 - iOS 版、`ios/**`、`lib/cloud/**` 与 iOS 现有云端测试保持原样；仅 Android 车机模式隐藏/跳过云端，不能删除共享云端实现。
 - `lib/protocol/**` 的只读白名单与解析不变；`lib/ride/**` 的速度/记录/学习产品规则沿用设计文档；共享骑行 UI/逻辑由 iOS 侧先落地，Android 不并行重写，只做 Android 车机外壳与平台集成。
 - 打开 App 直接进入车机仪表，不显示云端登录/凭据/开始使用云端引导；无 BLE 设备时显示本地连接引导（前往设置的蓝牙设备页）。
