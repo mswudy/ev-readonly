@@ -3,7 +3,30 @@ import 'package:material_ui/material_ui.dart';
 import '../cloud/cloud_raw_fields.dart';
 import '../cloud/zeeho_cloud_controller.dart';
 import '../cloud/zeeho_models.dart';
+import 'app_theme.dart';
 import 'launch_diagnostics.dart';
+
+/// Policy statements of the cloud page. They are kept verbatim and shown in
+/// full: in the logged-out flow at the top / bottom, and in the logged-in
+/// 更多 segment at the bottom.
+const String _cloudInfoText =
+    '云数据来自极核官方接口：仅在 App 前台刷新（打开 / 回到前台 / 手动 / 已设的自动间隔），'
+    '不控车、不标已读、不后台轮询。登录可能顶掉官方 App（单会话）。';
+const String _cloudPolicyText = '极核云端只做读取与每日签到；签到是唯一允许的账号写入动作。';
+
+/// Segments of the logged-in cloud page. Only one segment is visible at a
+/// time; each owns its own ListView and scroll controller.
+enum _CloudTab { overview, battery, rides, messages, more }
+
+extension on _CloudTab {
+  String get label => switch (this) {
+    _CloudTab.overview => '概览',
+    _CloudTab.battery => '电池',
+    _CloudTab.rides => '骑行',
+    _CloudTab.messages => '消息积分',
+    _CloudTab.more => '更多',
+  };
+}
 
 class CloudPage extends StatefulWidget {
   const CloudPage({super.key, required this.cloud});
@@ -20,7 +43,26 @@ class _CloudPageState extends State<CloudPage> {
   final TextEditingController _basic = TextEditingController();
   final TextEditingController _phone = TextEditingController();
   final TextEditingController _code = TextEditingController();
-  final ScrollController _scrollController = ScrollController();
+
+  /// One controller per segment, so each tab keeps its own scroll offset
+  /// while switching (the ListView keys add PageStorage restoration on top).
+  final Map<_CloudTab, ScrollController> _tabControllers =
+      <_CloudTab, ScrollController>{
+        for (final tab in _CloudTab.values) tab: ScrollController(),
+      };
+
+  /// Last scroll offset of each segment, restored after switching back.
+  ///
+  /// The ListViews deliberately carry no PageStorageKey: a PageStorageKey on
+  /// the list shares its storage slot with every scrollable / ExpansionTile
+  /// below it (SelectableText's internal EditableText stores its offset under
+  /// the same identifier), and the mixed bool / double states collide with a
+  /// type cast error. Keeping the offsets ourselves has the same behaviour
+  /// (each segment remembers where it was) without that shared bucket.
+  final Map<_CloudTab, double> _tabOffsets = <_CloudTab, double>{
+    for (final tab in _CloudTab.values) tab: 0,
+  };
+  _CloudTab _tab = _CloudTab.overview;
   bool _showCredentials = false;
 
   ZeehoCloudController get cloud => widget.cloud;
@@ -28,15 +70,45 @@ class _CloudPageState extends State<CloudPage> {
   @override
   void initState() {
     super.initState();
+    for (final entry in _tabControllers.entries) {
+      entry.value.addListener(() => _rememberTabOffset(entry.key));
+    }
     cloud.start();
     _applyDiagnosticScroll();
     if (cloud.phone != null) _phone.text = cloud.phone!;
+  }
+
+  void _rememberTabOffset(_CloudTab tab) {
+    final controller = _tabControllers[tab]!;
+    if (controller.hasClients) _tabOffsets[tab] = controller.offset;
+  }
+
+  /// Switches the visible segment without any network request. The offset of
+  /// the segment being left is remembered; the target's offset is restored on
+  /// the next frame once its fresh ListView is attached (clamped to the new
+  /// content length so a shorter list can never jump out of range).
+  void _selectTab(_CloudTab tab) {
+    if (tab == _tab) return;
+    _rememberTabOffset(_tab);
+    setState(() => _tab = tab);
+    final target = _tabOffsets[tab] ?? 0;
+    if (target <= 0) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final controller = _tabControllers[tab]!;
+      if (!controller.hasClients) return;
+      final maxExtent = controller.position.maxScrollExtent;
+      controller.jumpTo(target > maxExtent ? maxExtent : target);
+    });
   }
 
   /// QA-only: a launch with `-evCloudScroll <px>` lands part-way down the
   /// cloud page so on-device checks can inspect cards below the fold without
   /// touch input. Plain launches never wait here.
   Future<void> _applyDiagnosticScroll() async {
+    // The diagnostic offset belongs to the segment that is on screen when the
+    // page opens (overview today; an initial-tab launch argument later).
+    final scrollController = _tabControllers[_tab]!;
     try {
       final args = await diagnosticsChannel.invokeListMethod<String>(
         'launchArguments',
@@ -48,10 +120,10 @@ class _CloudPageState extends State<CloudPage> {
       // long enough to reach the requested offset, then jump once.
       for (var i = 0; i < 40 && mounted; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 250));
-        if (!mounted || !_scrollController.hasClients) continue;
-        final maxExtent = _scrollController.position.maxScrollExtent;
+        if (!mounted || !scrollController.hasClients) continue;
+        final maxExtent = scrollController.position.maxScrollExtent;
         if (maxExtent >= offset || i == 39) {
-          _scrollController.jumpTo(
+          scrollController.jumpTo(
             offset > maxExtent ? maxExtent : offset.toDouble(),
           );
           return;
@@ -69,7 +141,9 @@ class _CloudPageState extends State<CloudPage> {
     _basic.dispose();
     _phone.dispose();
     _code.dispose();
-    _scrollController.dispose();
+    for (final controller in _tabControllers.values) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
@@ -94,6 +168,8 @@ class _CloudPageState extends State<CloudPage> {
     final ok = await cloud.loginWithSms(phone: _phone.text, code: _code.text);
     if (ok && mounted) {
       _code.clear();
+      // A fresh login always starts from the overview segment.
+      setState(() => _tab = _CloudTab.overview);
       unawaitedRefresh();
     }
   }
@@ -105,104 +181,193 @@ class _CloudPageState extends State<CloudPage> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('极核云端'),
-        actions: [
-          if (cloud.isLoggedIn)
-            IconButton(
-              tooltip: '刷新云数据',
-              onPressed: cloud.isBusy ? null : () => cloud.refreshAll(),
-              icon: cloud.isBusy
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.refresh),
-            ),
-          if (cloud.isLoggedIn)
-            IconButton(
-              tooltip: '退出登录',
-              onPressed: cloud.isBusy ? null : cloud.logout,
-              icon: const Icon(Icons.logout),
-            ),
-        ],
-      ),
-      body: SafeArea(
-        child: AnimatedBuilder(
-          animation: cloud,
-          builder: (context, _) {
-            final children = <Widget>[];
-            children.add(
-              _InfoBanner(
-                text:
-                    '云数据来自极核官方接口：仅在 App 前台刷新（打开 / 回到前台 / 手动 / 已设的自动间隔），'
-                    '不控车、不标已读、不后台轮询。登录可能顶掉官方 App（单会话）。',
+    // Listen above the Scaffold too: the refresh action and the segment /
+    // login split both depend on cloud state, so the AppBar must rebuild
+    // together with the body when the session changes.
+    return AnimatedBuilder(
+      animation: cloud,
+      builder: (context, _) => Scaffold(
+        appBar: AppBar(
+          title: const Text('极核云端'),
+          // Logout moved into 更多 (with a confirmation dialog) so it cannot
+          // be triggered by a single stray tap on the AppBar.
+          actions: [
+            if (cloud.isLoggedIn)
+              IconButton(
+                tooltip: '刷新云数据',
+                onPressed: cloud.isBusy ? null : () => cloud.refreshAll(),
+                icon: cloud.isBusy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh),
               ),
-            );
-            if (cloud.isBusy) {
-              children.add(
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: LinearProgressIndicator(),
-                ),
-              );
-            }
-            if (cloud.error != null) {
-              children.add(
-                _MessageBanner(
-                  text: cloud.error!,
-                  color: colors.errorContainer,
-                  textColor: colors.onErrorContainer,
-                  icon: Icons.error_outline,
-                ),
-              );
-            }
-            if (cloud.notice != null) {
-              children.add(
-                _MessageBanner(
-                  text: cloud.notice!,
-                  color: colors.secondaryContainer,
-                  textColor: colors.onSecondaryContainer,
-                  icon: Icons.check_circle_outline,
-                ),
-              );
-            }
-
-            if (!cloud.isConfigured) {
-              children.add(_buildSetupCard(context));
-            } else if (!cloud.isLoggedIn) {
-              children.add(_buildConfiguredSummary(context));
-              children.add(_buildLoginCard(context));
-            } else {
-              children.addAll(_buildDashboard(context));
-            }
-
-            children.add(
-              Padding(
-                padding: const EdgeInsets.only(top: 16),
-                child: Text(
-                  '极核云端只做读取与每日签到；签到是唯一允许的账号写入动作。',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            );
-
-            return ListView(
-              controller: _scrollController,
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-              children: children,
-            );
-          },
+          ],
+        ),
+        // Logged in: a fixed global area (error / notice / progress) and the
+        // segment bar above one ListView per segment. Logged out: the
+        // unchanged linear credential / login flow, no segments.
+        body: SafeArea(
+          child: cloud.isLoggedIn
+              ? _buildSignedIn(context)
+              : _buildLinear(context),
         ),
       ),
     );
+  }
+
+  /// Unconfigured / configured-but-logged-out: the original linear order
+  /// (info banner → progress → error / notice → setup or summary + login card
+  /// → footer). No segment bar exists in these states.
+  Widget _buildLinear(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final children = <Widget>[
+      const _InfoBanner(text: _cloudInfoText),
+      if (cloud.isBusy)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 8),
+          child: LinearProgressIndicator(),
+        ),
+      if (cloud.error != null)
+        _MessageBanner(
+          text: cloud.error!,
+          color: colors.errorContainer,
+          textColor: colors.onErrorContainer,
+          icon: Icons.error_outline,
+        ),
+      if (cloud.notice != null)
+        _MessageBanner(
+          text: cloud.notice!,
+          color: colors.secondaryContainer,
+          textColor: colors.onSecondaryContainer,
+          icon: Icons.check_circle_outline,
+        ),
+      if (!cloud.isConfigured)
+        _buildSetupCard(context)
+      else ...[
+        _buildConfiguredSummary(context),
+        _buildLoginCard(context),
+      ],
+      _buildPolicyFooter(context),
+    ];
+
+    return ListView(
+      controller: _tabControllers[_CloudTab.overview],
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+      children: children,
+    );
+  }
+
+  /// Logged in: global feedback stays above the segment bar, so an error or a
+  /// refresh in progress never disappears when the user changes segment.
+  Widget _buildSignedIn(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        if (cloud.error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: _MessageBanner(
+              text: cloud.error!,
+              color: colors.errorContainer,
+              textColor: colors.onErrorContainer,
+              icon: Icons.error_outline,
+            ),
+          ),
+        if (cloud.notice != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: _MessageBanner(
+              text: cloud.notice!,
+              color: colors.secondaryContainer,
+              textColor: colors.onSecondaryContainer,
+              icon: Icons.check_circle_outline,
+            ),
+          ),
+        if (cloud.isBusy)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: LinearProgressIndicator(minHeight: 2),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          child: _CloudSegmentBar(selected: _tab, onChanged: _selectTab),
+        ),
+        Expanded(child: _buildTabBody(context)),
+      ],
+    );
+  }
+
+  Widget _buildTabBody(BuildContext context) {
+    final children = switch (_tab) {
+      _CloudTab.overview => _buildOverviewTab(context),
+      _CloudTab.battery => <Widget>[
+        _buildBatteryCard(context),
+        _buildTireCard(context),
+      ],
+      _CloudTab.rides => <Widget>[_buildRidesCard(context)],
+      _CloudTab.messages => <Widget>[
+        _buildSigninCard(context),
+        _buildPointsMessagesCard(context),
+      ],
+      _CloudTab.more => _buildMoreTab(context),
+    };
+    return ListView(
+      // One element / ScrollPosition per segment. Without the key the list
+      // element is reused across segments and its position carries the old
+      // segment's pixel offset into the new one (ScrollableState re-attaches
+      // the same position when only the controller changes).
+      key: ValueKey<_CloudTab>(_tab),
+      controller: _tabControllers[_tab],
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+      children: children,
+    );
+  }
+
+  Widget _buildPolicyFooter(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Text(
+        _cloudPolicyText,
+        textAlign: TextAlign.center,
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmLogout() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final colors = Theme.of(dialogContext).colorScheme;
+        return AlertDialog(
+          title: const Text('退出登录？'),
+          content: const Text('本机将清除登录令牌、手机号与车辆选择；App 凭据与云端偏好保留。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(foregroundColor: colors.error),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('退出登录'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true) return;
+    await cloud.logout();
+    if (mounted) {
+      // Next login starts on overview again: no stale "更多" selection.
+      setState(() => _tab = _CloudTab.overview);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -452,30 +617,70 @@ class _CloudPageState extends State<CloudPage> {
   // Dashboard
   // ---------------------------------------------------------------------------
 
-  List<Widget> _buildDashboard(BuildContext context) {
-    final children = <Widget>[];
+  /// 概览: vehicle chooser (only when the account has more than one vehicle)
+  /// and the cloud snapshot. The raw "更多数据" viewer moved to 更多.
+  List<Widget> _buildOverviewTab(BuildContext context) {
+    return <Widget>[
+      if (cloud.vehicles.length > 1) _buildVehicleChooser(context),
+      _buildSnapshotCard(context),
+    ];
+  }
+
+  /// 更多: account, credentials / credential replacement, the raw payload
+  /// viewer, logout, and the full policy statements (info banner + footer).
+  List<Widget> _buildMoreTab(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final profile = cloud.profile;
-    if (profile?.nickname != null) {
-      children.add(
+    return <Widget>[
+      if (profile?.nickname != null)
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: Text(
             '已登录：${profile!.nickname}',
-            style: Theme.of(context).textTheme.titleSmall,
+            style: theme.textTheme.titleSmall,
           ),
         ),
-      );
-    }
-    if (cloud.vehicles.length > 1) {
-      children.add(_buildVehicleChooser(context));
-    }
-    children.add(_buildSnapshotCard(context));
-    children.add(_buildBatteryCard(context));
-    children.add(_buildTireCard(context));
-    children.add(_buildSigninCard(context));
-    children.add(_buildPointsMessagesCard(context));
-    children.add(_buildRidesCard(context));
-    return children;
+      _buildConfiguredSummary(context),
+      _buildMoreDataCard(context),
+      const SizedBox(height: AppSpace.sm),
+      SizedBox(
+        width: double.infinity,
+        child: OutlinedButton.icon(
+          onPressed: cloud.isBusy ? null : _confirmLogout,
+          style: OutlinedButton.styleFrom(
+            foregroundColor: colors.error,
+            side: BorderSide(color: colors.error.withValues(alpha: 0.35)),
+          ),
+          icon: const Icon(Icons.logout_rounded, size: 20),
+          label: const Text('退出登录'),
+        ),
+      ),
+      const SizedBox(height: AppSpace.xl),
+      const _InfoBanner(text: _cloudInfoText),
+      _buildPolicyFooter(context),
+    ];
+  }
+
+  /// The raw viewer keeps its [mergedVisibleCloudRaw] filtering; it only moves
+  /// host from the snapshot card to a card of its own in 更多.
+  Widget _buildMoreDataCard(BuildContext context) {
+    final moreData = mergedVisibleCloudRaw(
+      home: cloud.home?.raw,
+      widgets: cloud.widgets?.raw,
+      batteryInfo: cloud.batteryInfo?.raw,
+      tirePressure: cloud.tirePressure?.raw,
+    );
+    if (moreData.isEmpty) return const SizedBox.shrink();
+    return AppCard(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.lg,
+        AppSpace.xs,
+        AppSpace.lg,
+        AppSpace.xs,
+      ),
+      child: _MoreData(raw: moreData),
+    );
   }
 
   Widget _buildVehicleChooser(BuildContext context) {
@@ -544,12 +749,6 @@ class _CloudPageState extends State<CloudPage> {
     final dataTime = snap?.updatedAt ?? widgets?.locationTime;
     final lockState = snap?.lockState ?? widgets?.headLockState;
     final hasData = snap != null || widgets != null || battery != null;
-    final moreData = mergedVisibleCloudRaw(
-      home: home?.raw,
-      widgets: widgets?.raw,
-      batteryInfo: battery?.raw,
-      tirePressure: cloud.tirePressure?.raw,
-    );
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -637,10 +836,6 @@ class _CloudPageState extends State<CloudPage> {
                   ),
                 ],
               ),
-              if (moreData.isNotEmpty) ...[
-                const Divider(height: 24),
-                _MoreData(raw: moreData),
-              ],
             ],
           ],
         ),
@@ -1170,6 +1365,102 @@ class _CloudPageState extends State<CloudPage> {
 // -----------------------------------------------------------------------------
 // Small presentational helpers
 // -----------------------------------------------------------------------------
+
+/// Five equal-width segments in a grouped-track control. The selected segment
+/// sits on a raised card-coloured pill with primary-coloured text. Labels
+/// never wrap: a too-long label (large text sizes) scales down to fit.
+class _CloudSegmentBar extends StatelessWidget {
+  const _CloudSegmentBar({required this.selected, required this.onChanged});
+
+  final _CloudTab selected;
+  final ValueChanged<_CloudTab> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          for (final tab in _CloudTab.values)
+            Expanded(
+              child: _CloudSegment(
+                label: tab.label,
+                selected: tab == selected,
+                onTap: () => onChanged(tab),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CloudSegment extends StatelessWidget {
+  const _CloudSegment({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    return Semantics(
+      button: true,
+      selected: selected,
+      onTap: selected ? null : onTap,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
+        onTap: selected ? null : onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOut,
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? colors.surface : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            boxShadow: selected
+                ? <BoxShadow>[
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: dark ? 0.30 : 0.08),
+                      blurRadius: 6,
+                      offset: const Offset(0, 1),
+                    ),
+                  ]
+                : null,
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontSize: 13.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                color: selected ? colors.primary : colors.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class _InfoBanner extends StatelessWidget {
   const _InfoBanner({required this.text});

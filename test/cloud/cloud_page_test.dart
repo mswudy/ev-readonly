@@ -5,13 +5,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:evreadonly/cloud/zeeho_cloud_controller.dart';
+import 'package:evreadonly/ui/app_theme.dart';
 import 'package:evreadonly/ui/cloud_page.dart';
 
 import 'cloud_test_support.dart';
 
 const String _vin = 'TESTVIN0000000001';
+
+const List<String> _segments = <String>['概览', '电池', '骑行', '消息积分', '更多'];
+
+const String _infoText =
+    '云数据来自极核官方接口：仅在 App 前台刷新（打开 / 回到前台 / 手动 / 已设的自动间隔），'
+    '不控车、不标已读、不后台轮询。登录可能顶掉官方 App（单会话）。';
+
+const String _footerText = '极核云端只做读取与每日签到；签到是唯一允许的账号写入动作。';
+
+const String _logoutExplain = '本机将清除登录令牌、手机号与车辆选择；App 凭据与云端偏好保留。';
 
 Map<String, Object?> _homeData() => <String, Object?>{
   'vinNo': _vin,
@@ -143,85 +155,232 @@ MockClient _gateway(List<http.Request> captured) {
   });
 }
 
+void _quietPrefs() {
+  SharedPreferences.setMockInitialValues(<String, Object>{
+    'zeeho_auto_refresh_minutes': 0,
+    'zeeho_auto_signin': true,
+  });
+}
+
+void _loggedInStorage() {
+  FlutterSecureStorage.setMockInitialValues(<String, String>{
+    'zeeho_app_id': testAppId,
+    'zeeho_app_secret': testAppSecret,
+    'zeeho_basic': testBasic,
+    'zeeho_token': accessToken,
+    'zeeho_user_id': 'U42',
+  });
+}
+
+void _configuredOnlyStorage() {
+  FlutterSecureStorage.setMockInitialValues(<String, String>{
+    'zeeho_app_id': testAppId,
+    'zeeho_app_secret': testAppSecret,
+    'zeeho_basic': testBasic,
+  });
+}
+
+Future<void> _pumpUntilDashboard(
+  WidgetTester tester,
+  ZeehoCloudController controller,
+) async {
+  for (var i = 0; i < 120; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+    if (controller.widgets != null &&
+        controller.batteryInfo != null &&
+        controller.tirePressure != null &&
+        controller.monthRide != null &&
+        controller.rideSummary != null &&
+        controller.profile != null &&
+        controller.signinMessage != null &&
+        !controller.isBusy &&
+        !controller.isSigninBusy) {
+      break;
+    }
+  }
+  await tester.pump(const Duration(milliseconds: 100));
+}
+
+Future<void> _tapSegment(WidgetTester tester, String label) async {
+  final finder = find.text(label);
+  expect(finder, findsOneWidget);
+  await tester.tap(finder);
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 250));
+}
+
+double _listOffset(WidgetTester tester) {
+  final state = tester.state<ScrollableState>(
+    find
+        .descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        )
+        .first,
+  );
+  return state.position.pixels;
+}
+
+Finder _selectedSegment() => find.byWidgetPredicate(
+  (widget) =>
+      widget is Semantics &&
+      widget.properties.button == true &&
+      widget.properties.selected == true,
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'cloud dashboard merges widgets/battery telemetry into the snapshot and battery card',
+    'cloud dashboard shows one segment at a time and keeps every section reachable',
     (tester) async {
       tester.view.physicalSize = const Size(1200, 5600);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      FlutterSecureStorage.setMockInitialValues(<String, String>{
-        'zeeho_app_id': testAppId,
-        'zeeho_app_secret': testAppSecret,
-        'zeeho_basic': testBasic,
-        'zeeho_token': accessToken,
-        'zeeho_user_id': 'U42',
-      });
+      _quietPrefs();
+      _loggedInStorage();
       final captured = <http.Request>[];
       final controller = ZeehoCloudController(httpClient: _gateway(captured));
       addTearDown(controller.dispose);
 
-      await tester.pumpWidget(MaterialApp(home: CloudPage(cloud: controller)));
-      for (var i = 0; i < 40; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-        if (controller.widgets != null &&
-            controller.batteryInfo != null &&
-            controller.monthRide != null &&
-            controller.unreadCount != null &&
-            controller.signinMessage != null) {
-          break;
-        }
-      }
-      await tester.pump(const Duration(milliseconds: 50));
-
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: CloudPage(cloud: controller),
+        ),
+      );
+      await _pumpUntilDashboard(tester, controller);
       expect(controller.sectionErrors, isEmpty);
+      // No refresh is in flight once the dashboard has settled; switching
+      // segments below must not add a single request.
+      final requestsBeforeTabs = captured.length;
 
-      // Snapshot card and battery card both prefer live batteryInfo SOC over
-      // the older home snapshot (55) and widget summary (69); address/voltage
-      // come from widgets and the charging state from batteryInfo.
+      // Logged in: five segments, overview selected by default.
+      for (final label in _segments) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(_selectedSegment(), findsOneWidget);
+      expect(
+        find.descendant(of: _selectedSegment(), matching: find.text('概览')),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('刷新云数据'), findsOneWidget);
+      expect(find.byTooltip('退出登录'), findsNothing);
+
+      // Overview: snapshot merges live battery/widget telemetry (SOC 64 from
+      // batteryInfo, not 55 home / 69 widgets; voltage/address from widgets).
+      expect(find.text('Test Bike'), findsOneWidget);
+      expect(find.text('在线'), findsOneWidget);
+      expect(find.text('已锁'), findsOneWidget);
+      expect(find.text('测试地址'), findsOneWidget);
+      expect(find.text('30.25000, 120.10000'), findsOneWidget);
+      expect(find.text('剩余电量'), findsOneWidget);
+      expect(find.text('64%'), findsOneWidget);
+      expect(find.text('55%'), findsNothing);
+      expect(find.text('55 km'), findsOneWidget);
+      expect(find.text('79.1 V'), findsOneWidget);
+      expect(find.text('充电中'), findsOneWidget);
+      expect(find.text('128.5 km'), findsOneWidget);
+
+      // Nothing from the other four segments is built while on overview.
+      expect(find.text('已登录：Tester'), findsNothing);
+      expect(find.text('电池与充电'), findsNothing);
+      expect(find.text('BMS 电量'), findsNothing);
+      expect(find.text('胎压（云端）'), findsNothing);
+      expect(find.text('每日签到'), findsNothing);
+      expect(find.text('积分与消息'), findsNothing);
+      expect(find.text('骑行统计'), findsNothing);
+      expect(find.text('本月每日记录'), findsNothing);
+      expect(find.textContaining('更多数据（'), findsNothing);
+      expect(find.text('退出登录'), findsNothing);
+      expect(find.text(_infoText), findsNothing);
+      expect(find.text(_footerText), findsNothing);
+
+      // Battery: battery card + tire card only. SOC 64 / charging / range 55
+      // are the live values; the snapshot's location and online chip are gone.
+      await _tapSegment(tester, '电池');
       expect(find.text('电池与充电'), findsOneWidget);
       expect(find.text('BMS 电量'), findsOneWidget);
       expect(find.text('55%'), findsNothing);
-      expect(find.text('64%'), findsNWidgets(2));
-      expect(find.text('测试地址'), findsOneWidget);
-      expect(find.text('30.25000, 120.10000'), findsOneWidget);
-      expect(find.text('充电中'), findsNWidgets(2));
-      expect(find.text('79.1 V'), findsNWidgets(2));
-      expect(find.text('在线'), findsOneWidget);
-      expect(find.text('已锁'), findsOneWidget);
+      expect(find.text('64%'), findsOneWidget);
+      expect(find.text('充电中'), findsOneWidget);
+      expect(find.text('79.1 V'), findsOneWidget);
       expect(find.text('5.5 A'), findsOneWidget);
       expect(find.text('28 °C'), findsOneWidget);
-      expect(find.text('55 km'), findsNWidgets(2));
+      expect(find.text('55 km'), findsOneWidget);
       expect(find.text('1.2 kWh'), findsOneWidget);
       expect(find.text('23.4 kWh'), findsOneWidget);
       expect(find.text('12 次'), findsOneWidget);
       expect(find.text('--'), findsWidgets);
-
-      // Cloud TPMS card: bound front sensor shown, unbound rear sensor stays
+      // Cloud TPMS: bound front sensor shown, unbound rear sensor stays
       // "未绑定" instead of showing a bogus 0 bar reading.
       expect(find.text('胎压（云端）'), findsOneWidget);
       expect(find.text('2.2 bar'), findsOneWidget);
       expect(find.text('31.5 °C'), findsOneWidget);
       expect(find.text('未绑定'), findsOneWidget);
+      expect(find.text('测试地址'), findsNothing);
+      expect(find.text('剩余电量'), findsNothing);
+      expect(find.text('在线'), findsNothing);
+      expect(find.text('128.5 km'), findsNothing);
+      expect(find.text('骑行统计'), findsNothing);
+      expect(find.text('每日签到'), findsNothing);
+      expect(find.textContaining('更多数据（'), findsNothing);
+      expect(
+        find.descendant(of: _selectedSegment(), matching: find.text('电池')),
+        findsOneWidget,
+      );
 
       // Rides: today's row comes from myRideInfo's daily records (0.6 km /
       // 4 min), not from the stale home summary (0 km) or the last-ride
       // duration fallback. Month totals sum the two daily rows (10.6 km /
       // 19 min) and never reuse the all-time totals (6889.1 km / 9999 min).
+      await _tapSegment(tester, '骑行');
+      expect(find.text('骑行统计'), findsOneWidget);
+      expect(find.text('本月每日记录'), findsOneWidget);
       expect(find.text('0.6 km'), findsNWidgets(2));
       expect(find.text('4 分钟'), findsNWidgets(2));
       expect(find.text('10.6 km'), findsOneWidget);
       expect(find.text('19 分钟'), findsOneWidget);
       expect(find.text('6889.1 km'), findsNothing);
       expect(find.text('6889.1'), findsNothing);
+      expect(find.text('电池与充电'), findsNothing);
+      expect(find.text('每日签到'), findsNothing);
+      expect(find.text('更多数据（'), findsNothing);
+
+      // Messages & points: sign-in first, then points and messages.
+      await _tapSegment(tester, '消息积分');
+      expect(find.text('每日签到'), findsOneWidget);
+      expect(find.text('积分与消息'), findsOneWidget);
+      expect(find.text('立即签到'), findsOneWidget);
+      expect(find.text('可用积分'), findsOneWidget);
+      expect(find.text('未读消息'), findsOneWidget);
+      expect(find.text('电池与充电'), findsNothing);
+      expect(find.text('骑行统计'), findsNothing);
+      expect(find.textContaining('更多数据（'), findsNothing);
+      expect(
+        find.descendant(of: _selectedSegment(), matching: find.text('消息积分')),
+        findsOneWidget,
+      );
+
+      // More: account, credentials, raw viewer, logout, and the two full
+      // policy statements that used to sit at the top / bottom of the page.
+      await _tapSegment(tester, '更多');
+      expect(find.text('已登录：Tester'), findsOneWidget);
+      expect(find.text('凭据已保存在本机钥匙串'), findsOneWidget);
+      expect(find.textContaining('更多数据（'), findsOneWidget);
+      expect(find.text('退出登录'), findsOneWidget);
+      expect(find.text(_infoText), findsOneWidget);
+      expect(find.text(_footerText), findsOneWidget);
+      expect(find.text('测试地址'), findsNothing);
+      expect(find.text('电池与充电'), findsNothing);
+      expect(find.text('每日签到'), findsNothing);
+      expect(find.text('骑行统计'), findsNothing);
+      expect(find.text('在线'), findsNothing);
 
       // The raw viewer header reflects the merged sources, while sensitive
       // keys (home encryptInfo, VIN-like keys) stay filtered out.
-      expect(find.textContaining('更多数据（'), findsOneWidget);
       await tester.ensureVisible(find.textContaining('更多数据（'));
       await tester.tap(find.textContaining('更多数据（'));
       await tester.pump(const Duration(milliseconds: 400));
@@ -232,6 +391,320 @@ void main() {
       expect(find.textContaining('must-not-leak'), findsNothing);
       expect(find.text('vinNo'), findsNothing);
       expect(find.text('widgets.vinNo'), findsNothing);
+      expect(captured.length, requestsBeforeTabs);
     },
   );
+
+  testWidgets(
+    'more → logout asks for confirmation and returns to the login card',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 5600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      _quietPrefs();
+      _loggedInStorage();
+      final controller = ZeehoCloudController(
+        httpClient: _gateway(<http.Request>[]),
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: CloudPage(cloud: controller),
+        ),
+      );
+      await _pumpUntilDashboard(tester, controller);
+
+      await _tapSegment(tester, '更多');
+      expect(find.text('退出登录'), findsOneWidget);
+      await tester.tap(find.text('退出登录'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // First confirmation: cancel keeps the session and the segments.
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text('退出登录？'), findsOneWidget);
+      expect(find.text(_logoutExplain), findsOneWidget);
+      expect(find.widgetWithText(TextButton, '取消'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(TextButton, '退出登录'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controller.isLoggedIn, isTrue);
+      expect(find.text('概览'), findsOneWidget);
+      expect(find.text('更多'), findsOneWidget);
+      expect(find.text('退出登录'), findsOneWidget);
+      expect(find.text('手机号 + 短信验证码登录'), findsNothing);
+
+      // Second confirmation: confirming logs out and drops the segment view.
+      await tester.tap(find.text('退出登录'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(TextButton, '退出登录'),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(controller.isLoggedIn, isFalse);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('手机号 + 短信验证码登录'), findsOneWidget);
+      expect(find.text('凭据已保存在本机钥匙串'), findsOneWidget);
+      expect(find.text('连接极核账号'), findsNothing);
+      for (final label in _segments) {
+        expect(find.text(label), findsNothing);
+      }
+      expect(find.text('退出登录'), findsNothing);
+      expect(find.text('已登录：Tester'), findsNothing);
+      expect(find.byTooltip('刷新云数据'), findsNothing);
+      // The logged-out page keeps the notice, the info banner and the footer.
+      expect(find.text('已退出登录，凭据仍保留在本机钥匙串。'), findsOneWidget);
+      expect(find.text(_infoText), findsOneWidget);
+      expect(find.text(_footerText), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'unconfigured cloud page asks for App credentials without a segment bar',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      _quietPrefs();
+      FlutterSecureStorage.setMockInitialValues(<String, String>{});
+      final controller = ZeehoCloudController(
+        httpClient: MockClient(
+          (_) async => http.Response('{"code":"500","message":"offline"}', 500),
+        ),
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: CloudPage(cloud: controller),
+        ),
+      );
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+
+      expect(controller.isConfigured, isFalse);
+      expect(controller.isLoggedIn, isFalse);
+      expect(find.text('连接极核账号'), findsOneWidget);
+      for (final label in _segments) {
+        expect(find.text(label), findsNothing, reason: 'segment $label');
+      }
+      expect(find.text(_infoText), findsOneWidget);
+      expect(find.text(_footerText), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'configured but logged-out cloud page keeps summary and login card without segments',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      _quietPrefs();
+      _configuredOnlyStorage();
+      final controller = ZeehoCloudController(
+        httpClient: MockClient(
+          (_) async => http.Response('{"code":"500","message":"offline"}', 500),
+        ),
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: CloudPage(cloud: controller),
+        ),
+      );
+      for (var i = 0; i < 40 && !controller.isConfigured; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(controller.isConfigured, isTrue);
+      expect(controller.isLoggedIn, isFalse);
+      expect(find.text('凭据已保存在本机钥匙串'), findsOneWidget);
+      expect(find.text('手机号 + 短信验证码登录'), findsOneWidget);
+      expect(find.text('连接极核账号'), findsNothing);
+      for (final label in _segments) {
+        expect(find.text(label), findsNothing, reason: 'segment $label');
+      }
+      expect(find.byTooltip('刷新云数据'), findsNothing);
+      expect(find.text(_infoText), findsOneWidget);
+      expect(find.text(_footerText), findsOneWidget);
+    },
+  );
+
+  testWidgets('a cloud error stays above the segments while tabs change', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    _quietPrefs();
+    _loggedInStorage();
+    final controller = ZeehoCloudController(
+      httpClient: MockClient(
+        (_) async => http.Response(
+          jsonEncode(<String, Object?>{'code': '500', 'message': 'offline'}),
+          500,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        ),
+      ),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: CloudPage(cloud: controller),
+      ),
+    );
+    for (var i = 0; i < 120; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+      if (controller.error != null && !controller.isBusy) break;
+    }
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(controller.isLoggedIn, isTrue);
+    expect(controller.error, isNotNull);
+    final errorText = controller.error!;
+    expect(find.text(errorText), findsOneWidget);
+    expect(find.text('概览'), findsOneWidget);
+    // The global banner sits in the fixed area above the segment bar.
+    expect(
+      tester.getTopLeft(find.text(errorText)).dy,
+      lessThan(tester.getTopLeft(find.text('概览')).dy),
+    );
+    expect(find.text('剩余电量'), findsNothing);
+    expect(find.text('暂无快照；点击右上角刷新。'), findsOneWidget);
+
+    await _tapSegment(tester, '骑行');
+    expect(find.text('骑行统计'), findsOneWidget);
+    expect(find.text('暂无快照；点击右上角刷新。'), findsNothing);
+    expect(find.text(errorText), findsOneWidget);
+
+    await _tapSegment(tester, '更多');
+    expect(find.text('退出登录'), findsOneWidget);
+    expect(find.text(errorText), findsOneWidget);
+  });
+
+  testWidgets('cloud segments render at 1.3x text on a phone-sized screen', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    _quietPrefs();
+    _loggedInStorage();
+    final controller = ZeehoCloudController(
+      httpClient: _gateway(<http.Request>[]),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.3)),
+          child: child!,
+        ),
+        home: CloudPage(cloud: controller),
+      ),
+    );
+    await _pumpUntilDashboard(tester, controller);
+    expect(tester.takeException(), isNull);
+
+    for (final label in _segments) {
+      expect(find.text(label), findsOneWidget);
+    }
+
+    for (final label in <String>['电池', '骑行', '消息积分', '更多', '概览']) {
+      await _tapSegment(tester, label);
+      expect(tester.takeException(), isNull, reason: 'segment $label');
+    }
+  });
+
+  testWidgets('each segment remembers its own scroll offset across switches', (
+    tester,
+  ) async {
+    // A deliberately short window so the cards overflow and both segments can
+    // be scrolled. Width still matches the phone layout (390).
+    tester.view.physicalSize = const Size(390, 420);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    _quietPrefs();
+    _loggedInStorage();
+    final controller = ZeehoCloudController(
+      httpClient: _gateway(<http.Request>[]),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: CloudPage(cloud: controller),
+      ),
+    );
+    await _pumpUntilDashboard(tester, controller);
+
+    // Scroll the overview down a little (it is the shortest segment).
+    expect(_listOffset(tester), 0);
+    await tester.drag(find.byType(ListView), const Offset(0, -300));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final overviewOffset = _listOffset(tester);
+    expect(overviewOffset, greaterThan(5));
+
+    // Battery starts at its own top; coming back restores overview's offset.
+    await _tapSegment(tester, '电池');
+    expect(_listOffset(tester), 0);
+    await _tapSegment(tester, '概览');
+    expect(_listOffset(tester), overviewOffset);
+
+    // 更多 keeps its own offset as well, independent of overview / battery.
+    await _tapSegment(tester, '更多');
+    await tester.drag(find.byType(ListView), const Offset(0, -300));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final moreOffset = _listOffset(tester);
+    expect(moreOffset, greaterThan(5));
+    expect(moreOffset, isNot(overviewOffset));
+    await _tapSegment(tester, '骑行');
+    expect(_listOffset(tester), 0);
+    await _tapSegment(tester, '更多');
+    expect(_listOffset(tester), moreOffset);
+    await _tapSegment(tester, '概览');
+    expect(_listOffset(tester), overviewOffset);
+  });
 }
