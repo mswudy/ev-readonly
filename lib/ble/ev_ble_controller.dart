@@ -680,7 +680,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     // connection.
     await _safeDisconnectAsync(previousDevice);
     var attempt = 0;
-    while (_canRun(session, _bmsWanted)) {
+    while (_canRunBms(session)) {
       try {
         _bmsPhase = LinkPhase.connecting;
         _bmsError = null;
@@ -698,7 +698,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         }
         _notify();
       }
-      if (!_canRun(session, _bmsWanted)) break;
+      if (!_canRunBms(session)) break;
       attempt++;
       final delaySeconds = math.min(15, 1 << math.min(attempt - 1, 4));
       await Future<void>.delayed(Duration(seconds: delaySeconds));
@@ -711,9 +711,39 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
 
   bool _isCurrentBms(int session) => !_disposed && session == _bmsSession;
 
-  bool _canRun(int session, bool wanted) {
-    return !_disposed && _foreground && wanted && _isCurrentBms(session);
+  /// A link attempt may only keep working while the app is in the foreground,
+  /// the link is still wanted and its own session is current. BMS and
+  /// controller own separate session counters: restarting one link must never
+  /// cancel the other link's connection attempt. Using the BMS counter for the
+  /// controller here made the controller silently skip every connection after
+  /// the two counters diverged (for example after connecting only the BMS).
+  @visibleForTesting
+  static bool canRunLink({
+    required bool disposed,
+    required bool foreground,
+    required bool wanted,
+    required int session,
+    required int currentSession,
+  }) {
+    if (disposed || !foreground || !wanted) return false;
+    return session == currentSession;
   }
+
+  bool _canRunBms(int session) => canRunLink(
+    disposed: _disposed,
+    foreground: _foreground,
+    wanted: _bmsWanted,
+    session: session,
+    currentSession: _bmsSession,
+  );
+
+  bool _canRunController(int session) => canRunLink(
+    disposed: _disposed,
+    foreground: _foreground,
+    wanted: _controllerWanted,
+    session: session,
+    currentSession: _controllerSession,
+  );
 
   Future<void> _connectBmsOnce(int session) async {
     final id = _bmsId;
@@ -727,7 +757,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         timeout: const Duration(seconds: 15),
         mtu: 247,
       );
-      if (!_canRun(session, _bmsWanted)) return;
+      if (!_canRunBms(session)) return;
 
       final services = await device.discoverServices();
       _log('bms', 'BLE 已连接；GATT 服务：${_describeServices(services)}');
@@ -745,7 +775,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       );
       _bmsNotifySub = notifySub;
       await notify.setNotifyValue(true);
-      if (!_canRun(session, _bmsWanted)) return;
+      if (!_canRunBms(session)) return;
       _log('bms', '已找到 FFE0/FFE1/FFE2；订阅通知并开始只读 FC03 查询');
       _bmsPhase = LinkPhase.connected;
       _notify();
@@ -755,10 +785,10 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       try {
         await _bmsQuery(write, 0x003F, 4, 8, session);
       } catch (e) {
-        if (!_canRun(session, _bmsWanted)) return;
+        if (!_canRunBms(session)) return;
       }
 
-      while (_canRun(session, _bmsWanted) && device.isConnected) {
+      while (_canRunBms(session) && device.isConnected) {
         final basic = await _bmsQuery(write, 0x0001, 79, 158, session);
         final status = await _bmsQuery(write, 0x0050, 80, 160, session);
         final reading = YanyangProtocol.decodeB(basic: basic, status: status);
@@ -780,9 +810,25 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         _notify();
         await Future<void>.delayed(const Duration(milliseconds: 500));
       }
-      if (_canRun(session, _bmsWanted)) {
+      if (_canRunBms(session)) {
         throw StateError('彦阳蓝牙连接已断开（BMS 可能已进入休眠）');
       }
+    } catch (e) {
+      // Record what the phone's Bluetooth stack says about the link when an
+      // attempt fails, so a remote log can tell a weak/ dropped link (e.g.
+      // reason 8 = supervision timeout, android-code 133 = GATT_ERROR) apart
+      // from a protocol timeout on a healthy link.
+      if (_isCurrentBms(session)) {
+        final reason = device.disconnectReason;
+        if (!device.isConnected || reason != null) {
+          _log(
+            'bms',
+            '连接中断：${_friendlyError(e)}；已连接=${device.isConnected}'
+                '${reason == null ? '' : '；断开原因=${reason.code ?? '-'} ${reason.description ?? ''}'}',
+          );
+        }
+      }
+      rethrow;
     } finally {
       await notifySub?.cancel();
       if (identical(_bmsNotifySub, notifySub)) _bmsNotifySub = null;
@@ -908,7 +954,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     await _safeDisconnectAsync(previousDevice);
     var attempt = 0;
-    while (_canRun(session, _controllerWanted)) {
+    while (_canRunController(session)) {
       try {
         _controllerPhase = LinkPhase.connecting;
         _controllerError = null;
@@ -927,7 +973,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         }
         _notify();
       }
-      if (!_canRun(session, _controllerWanted)) break;
+      if (!_canRunController(session)) break;
       attempt++;
       final delaySeconds = math.min(15, 1 << math.min(attempt - 1, 4));
       await Future<void>.delayed(Duration(seconds: delaySeconds));
@@ -950,12 +996,14 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     _controllerDevice = device;
     StreamSubscription<List<int>>? notifySub;
     try {
+      _log('controller', '开始连接（15 秒超时，之后请求 MTU 并发现 GATT 服务）');
       await device.connect(
         license: License.nonprofit,
         timeout: const Duration(seconds: 15),
         mtu: 247,
       );
-      if (!_canRun(session, _controllerWanted)) return;
+      _log('controller', 'connect 返回（已连接=${device.isConnected}），开始发现 GATT 服务');
+      if (!_canRunController(session)) return;
 
       final services = await device.discoverServices();
       _log('controller', 'BLE 已连接；GATT 服务：${_describeServices(services)}');
@@ -977,7 +1025,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       await at.write(bond, withoutResponse: false, timeout: 5);
       _log('controller', 'AT+BOND 认证写入完成（带响应，密码已隐藏）');
       await Future<void>.delayed(const Duration(milliseconds: 120));
-      if (!_canRun(session, _controllerWanted)) return;
+      if (!_canRunController(session)) return;
 
       _lingboAssembler.reset();
       _controllerLastFrameAt = null;
@@ -987,7 +1035,8 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       );
       _controllerNotifySub = notifySub;
       await rx.setNotifyValue(true);
-      if (!_canRun(session, _controllerWanted)) return;
+      if (!_canRunController(session)) return;
+      _log('controller', '已订阅 FFF1 通知，开始请求实时数据');
       _controllerPhase = LinkPhase.connected;
       _notify();
 
@@ -995,7 +1044,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       await Future<void>.delayed(const Duration(milliseconds: 120));
 
       final firstDeadline = DateTime.now().add(const Duration(seconds: 3));
-      while (_canRun(session, _controllerWanted) && device.isConnected) {
+      while (_canRunController(session) && device.isConnected) {
         await _lingboWrite(tx, LingboProtocol.readRealtimeRequest);
         final now = DateTime.now();
         if (_controllerLastFrameAt == null) {
@@ -1008,9 +1057,21 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         }
         await Future<void>.delayed(const Duration(milliseconds: 200));
       }
-      if (_canRun(session, _controllerWanted)) {
+      if (_canRunController(session)) {
         throw StateError('凌博蓝牙连接已断开');
       }
+    } catch (e) {
+      if (_isCurrentController(session)) {
+        final reason = device.disconnectReason;
+        if (!device.isConnected || reason != null) {
+          _log(
+            'controller',
+            '连接中断：${_friendlyError(e)}；已连接=${device.isConnected}'
+                '${reason == null ? '' : '；断开原因=${reason.code ?? '-'} ${reason.description ?? ''}'}',
+          );
+        }
+      }
+      rethrow;
     } finally {
       await notifySub?.cancel();
       if (identical(_controllerNotifySub, notifySub)) {
