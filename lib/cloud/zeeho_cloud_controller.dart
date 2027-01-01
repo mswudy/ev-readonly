@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../diagnostics/test_log.dart';
 import 'h5_credentials_extractor.dart';
 import 'zeeho_api.dart';
 import 'zeeho_build_credentials.dart';
@@ -646,6 +647,8 @@ class ZeehoCloudController extends ChangeNotifier with WidgetsBindingObserver {
   // Data refresh
   // ---------------------------------------------------------------------------
 
+  String? _lastRangeLogSignature;
+
   Future<void> refreshAll() async {
     if (!isLoggedIn || _api == null) {
       _error = '尚未登录极核账号。';
@@ -659,9 +662,38 @@ class ZeehoCloudController extends ChangeNotifier with WidgetsBindingObserver {
     _safeNotify();
     await _refreshVehiclesAndHome();
     await _refreshAccountSections();
+    _logRangeInputs();
     _busy = false;
     _refreshGeneration++;
     _safeNotify();
+  }
+
+  /// Diagnostic (numbers only): raw cloud fields behind the estimated-range
+  /// feature. Lets a real-device test log confirm whether this vehicle's
+  /// cloud actually reports energy consumption.
+  void _logRangeInputs() {
+    String num(double? v, [int digits = 2]) =>
+        v == null ? 'null' : v.toStringAsFixed(digits);
+    final b = _batteryInfo;
+    final r = _rideSummary;
+    final m = _monthRide;
+    final s = _home?.snapshot;
+    final w = _widgets;
+    final line =
+        '续航原始值：用电今日=${num(b?.powerUseToday, 3)}kWh '
+        '本月=${num(b?.powerUseMonth, 3)}kWh '
+        '充电月=${num(b?.powerChargeMonth, 3)}kWh '
+        '充电次数=${b?.chargeCount ?? 'null'}；'
+        '里程今日=${num(r?.todayMileageKm, 2)}km '
+        '本月=${num(m?.totalMileageKm, 2)}km '
+        '最近=${num(r?.lastRideMileageKm, 2)}km；'
+        '云端续航 首页=${num(s?.rangeKm, 1)} '
+        '组件=${num(w?.rangeKm, 1)} 电池=${num(b?.rangeKm, 1)}；'
+        'SOC 电池=${num(b?.socPercent, 0)} 组件=${num(w?.socPercent, 0)} '
+        '首页=${num(s?.soc, 0)}；电压 电池=${num(b?.voltageVolts, 2)}V';
+    if (line == _lastRangeLogSignature) return;
+    _lastRangeLogSignature = line;
+    TestLog.instance.add('cloud', line);
   }
 
   Future<void> selectVehicle(ZeehoVehicle vehicle) async {
