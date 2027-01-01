@@ -1,10 +1,14 @@
 import 'dart:io';
 
+import 'package:evreadonly/ride/ride_keepalive_android.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
 
 String _read(String path) => File(path).readAsStringSync();
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('Android platform shell', () {
     test('manifest declares BLE and background-service permissions only', () {
       final manifest = _read('android/app/src/main/AndroidManifest.xml');
@@ -85,6 +89,77 @@ void main() {
 
       expect(source, contains('if (kIsWeb || !Platform.isIOS) return;'));
       expect(source, isNot(contains('Platform.isAndroid')));
+    });
+
+    test('manifest declares the connected-device keepalive service', () {
+      final manifest = _read('android/app/src/main/AndroidManifest.xml');
+
+      expect(manifest, contains('android:name=".RideKeepAliveService"'));
+      expect(
+        manifest,
+        contains('android:foregroundServiceType="connectedDevice"'),
+      );
+      expect(manifest, contains('android:exported="false"'));
+      expect(manifest, contains('android:stopWithTask="true"'));
+    });
+
+    test('native keepalive service has notification and stop semantics', () {
+      final service = _read(
+        'android/app/src/main/kotlin/io/github/mswudy/evreadonly/RideKeepAliveService.kt',
+      );
+      final activity = _read(
+        'android/app/src/main/kotlin/io/github/mswudy/evreadonly/MainActivity.kt',
+      );
+
+      expect(service, contains('startForeground'));
+      expect(service, contains('骑行记录中'));
+      expect(service, contains('正在本机记录里程、时速与电耗'));
+      expect(service, contains('START_NOT_STICKY'));
+      expect(service, contains('onTaskRemoved'));
+      expect(service, contains('stopSelf'));
+      expect(activity, contains('evreadonly/ride_keepalive'));
+      expect(activity, contains('POST_NOTIFICATIONS'));
+      expect(activity, contains('requestPermissions'));
+      expect(activity, contains('startForegroundService'));
+    });
+  });
+
+  group('RideKeepAlive Android bridge', () {
+    const channel = MethodChannel('evreadonly/ride_keepalive');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+    tearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+
+    test('forwards start, isRunning and stop to the Android handler', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'start') return true;
+        if (call.method == 'isRunning') return true;
+        return null;
+      });
+
+      expect(await RideKeepAlive.start(), isTrue);
+      expect(await RideKeepAlive.isRunning(), isTrue);
+      await RideKeepAlive.stop();
+      expect(calls, ['start', 'isRunning', 'stop']);
+    });
+
+    test('returns false when native keepalive is unavailable', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(code: 'unavailable');
+      });
+      expect(await RideKeepAlive.start(), isFalse);
+      expect(await RideKeepAlive.isRunning(), isFalse);
+      await RideKeepAlive.stop();
+
+      messenger.setMockMethodCallHandler(channel, null);
+      expect(await RideKeepAlive.start(), isFalse);
+      expect(await RideKeepAlive.isRunning(), isFalse);
+      await RideKeepAlive.stop();
     });
   });
 }

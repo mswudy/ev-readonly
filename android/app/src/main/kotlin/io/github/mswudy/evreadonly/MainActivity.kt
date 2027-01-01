@@ -1,16 +1,26 @@
 package io.github.mswudy.evreadonly
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Environment
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private const val REQUEST_POST_NOTIFICATIONS = 7301
+    }
+
+    private var pendingKeepAliveStart: MethodChannel.Result? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
         MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
+            messenger,
             "evreadonly/diagnostics",
         ).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -19,11 +29,80 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        MethodChannel(
+            messenger,
+            "evreadonly/ride_keepalive",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> handleKeepAliveStart(result)
+                "stop" -> {
+                    stopService(Intent(this, RideKeepAliveService::class.java))
+                    result.success(null)
+                }
+                "isRunning" -> result.success(RideKeepAliveService.isRunning)
+                else -> result.notImplemented()
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_POST_NOTIFICATIONS) return
+        val pending = pendingKeepAliveStart ?: return
+        pendingKeepAliveStart = null
+        val granted = grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        pending.success(if (granted) startKeepAliveService() else false)
+    }
+
+    /**
+     * Android 13+ requires POST_NOTIFICATIONS for a visible ongoing
+     * notification. We request it before starting the service and refuse to
+     * arm the background keepalive if the user denies it; foreground recording
+     * still works without a notification.
+     */
+    private fun handleKeepAliveStart(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            if (pendingKeepAliveStart != null) {
+                result.error("busy", "Notification permission request already in progress", null)
+                return
+            }
+            pendingKeepAliveStart = result
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_POST_NOTIFICATIONS,
+            )
+            return
+        }
+        result.success(startKeepAliveService())
+    }
+
+    private fun startKeepAliveService(): Boolean {
+        return try {
+            val intent = Intent(this, RideKeepAliveService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+            true
+        } catch (_: Exception) {
+            // Android 12+ forbids starting an FGS from the background; the
+            // Dart caller keeps recording in the foreground and shows status.
+            false
+        }
     }
 
     /**
