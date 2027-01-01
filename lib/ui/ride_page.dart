@@ -83,11 +83,16 @@ class _RidePageState extends State<RidePage> {
                 bms?.currentAmps ??
                 controller?.busCurrentAmps ??
                 battery?.currentAmps;
-            final powerW = _powerWatts(
+            final powerW = powerWatts(
               bms: bms,
               controller: controller,
               battery: battery,
             );
+            // The car's own display has no power readout; when live BLE data
+            // is available the hero shows power computed as voltage × current.
+            final powerLabel = (bms != null || controller != null)
+                ? '实时功率'
+                : '功率';
             final hasCloud =
                 cloud.isLoggedIn &&
                 (snap != null || widgets != null || battery != null);
@@ -134,6 +139,7 @@ class _RidePageState extends State<RidePage> {
                   voltage: voltage,
                   current: current,
                   powerW: powerW,
+                  powerLabel: powerLabel,
                   vehicleName: vehicleName,
                   source: source,
                   online: snap?.online,
@@ -396,6 +402,7 @@ class _HeroGaugeCard extends StatelessWidget {
     required this.voltage,
     required this.current,
     required this.powerW,
+    required this.powerLabel,
     required this.vehicleName,
     required this.source,
     required this.online,
@@ -407,6 +414,7 @@ class _HeroGaugeCard extends StatelessWidget {
   final double? voltage;
   final double? current;
   final double? powerW;
+  final String powerLabel;
   final String vehicleName;
   final String? source;
   final bool? online;
@@ -542,7 +550,10 @@ class _HeroGaugeCard extends StatelessWidget {
               ),
               _heroDivider(),
               Expanded(
-                child: _HeroMetric(label: '功率', value: _powerText(powerW)),
+                child: _HeroMetric(
+                  label: powerLabel,
+                  value: _powerText(powerW),
+                ),
               ),
             ],
           ),
@@ -1383,7 +1394,12 @@ class _OnboardingStep extends StatelessWidget {
 // Helpers
 // -----------------------------------------------------------------------------
 
-double? _powerWatts({
+/// Real-time power in watts as voltage × current from a single source.
+///
+/// Priority: live Yanyang BMS (pack voltage × pack current) → live Lingbo
+/// controller (bus voltage × bus current) → ZEEHO cloud battery telemetry.
+/// Never mixes values from two different sources. Public for unit tests.
+double? powerWatts({
   YanyangBReading? bms,
   LingboRealtimeReading? controller,
   ZeehoBatteryInfo? battery,

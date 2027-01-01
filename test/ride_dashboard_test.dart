@@ -1,17 +1,18 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:evreadonly/cloud/zeeho_models.dart';
 import 'package:evreadonly/protocol/lingbo_protocol.dart';
 import 'package:evreadonly/protocol/yanyang_protocol.dart';
 import 'package:evreadonly/ui/app_theme.dart';
 import 'package:evreadonly/ui/ride_page.dart';
 
-YanyangBReading _bmsReading() => YanyangBReading(
+YanyangBReading _bmsReading({double currentAmps = 0.0}) => YanyangBReading(
   model: 'B',
   cellCount: 24,
   packVoltageVolts: 78.88,
-  currentAmps: 0.0,
-  rawCurrentAmps: 0.0,
+  currentAmps: currentAmps,
+  rawCurrentAmps: currentAmps,
   socPercent: 63,
   sohPercent: 97,
   designCapacityAh: 78.0,
@@ -47,6 +48,35 @@ Widget _phone(Widget card) => MaterialApp(
 );
 
 void main() {
+  test(
+    'real-time power multiplies voltage by current from one live source',
+    () {
+      // Live BMS wins when present; controller and cloud are fallbacks.
+      expect(
+        powerWatts(
+          bms: _bmsReading(currentAmps: 30),
+          controller: _controllerReading(),
+        ),
+        closeTo(78.88 * 30, 1e-9),
+      );
+      expect(
+        powerWatts(controller: _controllerReading()),
+        closeTo(78.5 * 12.3, 1e-9),
+      );
+      expect(
+        powerWatts(
+          battery: const ZeehoBatteryInfo(voltageVolts: 79.2, currentAmps: 5.5),
+        ),
+        closeTo(79.2 * 5.5, 1e-9),
+      );
+      expect(
+        powerWatts(battery: const ZeehoBatteryInfo(voltageVolts: 79.2)),
+        isNull,
+      );
+      expect(powerWatts(), isNull);
+    },
+  );
+
   testWidgets(
     'BMS panel shows live battery metrics and cell chart at phone width',
     (tester) async {
