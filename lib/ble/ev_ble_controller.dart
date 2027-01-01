@@ -701,7 +701,10 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (!_canRunBms(session)) break;
       attempt++;
-      final delaySeconds = math.min(15, 1 << math.min(attempt - 1, 4));
+      // After a supervision-timeout drop the BMS/phone GATT stack usually
+      // rejects immediate retries with 133. Give it a slightly longer cool-off
+      // than the controller link (3/6/12/15 s instead of 1/2/4/8/15 s).
+      final delaySeconds = math.min(15, 3 << math.min(attempt - 1, 3));
       await Future<void>.delayed(Duration(seconds: delaySeconds));
     }
     if (_isCurrentBms(session) && _bmsPhase != LinkPhase.error) {
@@ -800,6 +803,12 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         'bms',
         '查询写入方式：${_useBmsWriteWithoutResponse(write) ? '无响应写（安卓）' : '带响应写'}',
       );
+      final initialRssi = await _readConnectedRssi(device);
+      if (initialRssi != null) {
+        _log('bms', '连接 RSSI=$initialRssi dBm');
+      } else {
+        _log('bms', '连接 RSSI 暂不可读');
+      }
       _bmsPhase = LinkPhase.connected;
       _notify();
 
@@ -811,7 +820,33 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         if (!_canRunBms(session)) return;
       }
 
+      var lastPriorityAt = DateTime.now();
+      var lastRssiLogAt = DateTime.now();
+      var priorityErrorLogged = false;
       while (_canRunBms(session) && device.isConnected) {
+        if (android) {
+          final now = DateTime.now();
+          // Some Android stacks widen the connection interval again after a
+          // while. Re-assert high priority every 20 s on the fragile BMS link.
+          if (now.difference(lastPriorityAt) >= const Duration(seconds: 20)) {
+            lastPriorityAt = now;
+            try {
+              await device.requestConnectionPriority(
+                connectionPriorityRequest: ConnectionPriority.high,
+              );
+            } catch (e) {
+              if (!priorityErrorLogged) {
+                priorityErrorLogged = true;
+                _log('bms', '周期重提高优先级失败：${_friendlyError(e)}');
+              }
+            }
+          }
+          if (now.difference(lastRssiLogAt) >= const Duration(seconds: 60)) {
+            lastRssiLogAt = now;
+            final rssi = await _readConnectedRssi(device);
+            _log('bms', '连接中 RSSI=${rssi ?? '--'} dBm');
+          }
+        }
         final basic = await _bmsQuery(write, 0x0001, 79, 158, session);
         final status = await _bmsQuery(write, 0x0050, 80, 160, session);
         final reading = YanyangProtocol.decodeB(basic: basic, status: status);
@@ -945,6 +980,16 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _log('bms', 'MTU 请求完成：$mtu（当前 MTU=${device.mtuNow}）');
     } catch (e) {
       _log('bms', 'MTU 请求失败（继续使用当前 MTU=${device.mtuNow}）：${_friendlyError(e)}');
+    }
+  }
+
+  /// Best-effort connected RSSI, used only for diagnostics and never allowed
+  /// to break an otherwise healthy link.
+  Future<int?> _readConnectedRssi(BluetoothDevice device) async {
+    try {
+      return await device.readRssi(timeout: 5);
+    } catch (_) {
+      return null;
     }
   }
 

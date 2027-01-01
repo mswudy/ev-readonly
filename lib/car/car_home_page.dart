@@ -38,6 +38,8 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   late final TripComputer _trip;
   late final GpsService _gps;
   int? _promptedUpdateVersion;
+  bool _wasBackgrounded = false;
+  bool? _lastLoggedLandscape;
 
   EvBleController get ble => widget.ble;
 
@@ -92,11 +94,32 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      // Coming back to the app is the natural moment to look for a newer
-      // build published to N1. AppUpdater debounces automatic checks.
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _wasBackgrounded = true;
+    } else if (state == AppLifecycleState.resumed && _wasBackgrounded) {
+      _wasBackgrounded = false;
+      // Only a real background→foreground transition checks for updates.
+      // Transient focus/resume events (for example rotation or a system
+      // dialog) must not start network work while BLE links are active.
       unawaited(_appUpdater.checkForUpdate());
     }
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final size = MediaQuery.sizeOf(context);
+      final landscape = size.width > size.height;
+      if (_lastLoggedLandscape == landscape) return;
+      _lastLoggedLandscape = landscape;
+      TestLog.instance.add(
+        'ui',
+        '方向切换：${landscape ? '横屏' : '竖屏'}（${size.width.round()}×${size.height.round()}）',
+      );
+    });
   }
 
   void _onUpdaterChanged() {
@@ -119,6 +142,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
 
   void _selectTab(int value) {
     if (_index == value) return;
+    TestLog.instance.add('ui', '切换标签：${value == 0 ? '骑行' : '设置'}');
     setState(() => _index = value);
     if (value == 1) unawaited(_appUpdater.checkForUpdate());
   }

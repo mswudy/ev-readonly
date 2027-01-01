@@ -23,11 +23,15 @@ enum GpsState {
 /// and a wheel-circumference suggestion. Nothing is uploaded; the stream is
 /// only active while the user has enabled the feature. Permission is requested
 /// at the moment the user turns it on, never at app launch.
+///
+/// Diagnostics in the test diary deliberately contain only state/accuracy/
+/// speed/altitude — never the raw latitude/longitude.
 class GpsService extends ChangeNotifier {
   GpsService({bool? initiallyEnabled}) : _enabledOverride = initiallyEnabled;
 
   static const String _prefsKey = 'ev_gps_enabled';
   static const Duration _staleAfter = Duration(seconds: 5);
+  static const Duration _lostAfter = Duration(seconds: 10);
 
   final bool? _enabledOverride;
   bool _started = false;
@@ -36,7 +40,11 @@ class GpsService extends ChangeNotifier {
   GpsState _state = GpsState.off;
   String _status = 'GPS 未开启';
   StreamSubscription<Position>? _subscription;
+  Timer? _healthTimer;
   DateTime? _fixAt;
+  DateTime? _lastFixLogAt;
+  int _fixCount = 0;
+  int _waitingSeconds = 0;
   double? _speedKmh;
   double? _headingDeg;
   double? _altitudeM;
@@ -126,6 +134,7 @@ class GpsService extends ChangeNotifier {
   /// Re-tries after the user returns from system settings or turns location on.
   Future<void> retry() async {
     if (!_enabled) return;
+    _log('手动重试 GPS 定位');
     await _startListening();
   }
 
@@ -143,6 +152,7 @@ class GpsService extends ChangeNotifier {
 
   Future<void> _startListening() async {
     if (_disposed || !_enabled) return;
+    _stopHealthTimer();
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (_disposed || !_enabled) return;
@@ -164,28 +174,31 @@ class GpsService extends ChangeNotifier {
         return;
       }
       await _subscription?.cancel();
+      _waitingSeconds = 0;
+      _lastFixLogAt = null;
       _setState(GpsState.waiting, '等待 GPS 定位…');
       _subscription =
           Geolocator.getPositionStream(
             locationSettings: AndroidSettings(
               accuracy: LocationAccuracy.high,
               distanceFilter: 0,
-              intervalDuration: Duration(seconds: 1),
-              // LineageOS / devices without Google Play services: use the platform
-              // LocationManager directly instead of FusedLocationProvider.
+              intervalDuration: const Duration(seconds: 1),
               forceLocationManager: true,
             ),
           ).listen(
             _onPosition,
-            onError: (Object _) {
+            onError: (Object error) {
               if (_disposed || !_enabled) return;
+              _log('定位流错误：${error.runtimeType}');
               _setState(GpsState.error, 'GPS 定位异常');
             },
             cancelOnError: false,
           );
-      _log('开启 GPS 辅助（仅本机使用，不上传位置）');
-    } catch (_) {
+      _startHealthTimer();
+      _log('开始监听定位（权限=${permission.name}，仅本机使用，不上传坐标）');
+    } catch (error) {
       if (_disposed) return;
+      _log('启动定位失败：${error.runtimeType}');
       _setState(GpsState.error, 'GPS 不可用');
     }
   }
@@ -210,12 +223,61 @@ class GpsService extends ChangeNotifier {
     _altitudeM = position.hasAltitude && position.altitude.isFinite
         ? position.altitude
         : null;
-    _state = GpsState.active;
-    _status = 'GPS 已定位';
-    _notify();
+    _fixCount++;
+    if (_state != GpsState.active) {
+      _setState(GpsState.active, 'GPS 已定位');
+    } else {
+      _notify();
+    }
+    final now = _fixAt!;
+    final lastLog = _lastFixLogAt;
+    if (_fixCount == 1 ||
+        lastLog == null ||
+        now.difference(lastLog) >= const Duration(seconds: 15)) {
+      _lastFixLogAt = now;
+      _log(
+        '定位成功（第 $_fixCount 次更新）：精度 $accuracyText，'
+        '速度 $speedText，方向 $headingText，海拔 $altitudeText',
+      );
+    }
+  }
+
+  void _startHealthTimer() {
+    _stopHealthTimer();
+    _healthTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (_disposed || !_enabled) return;
+      if (_state == GpsState.active) {
+        final fix = _fixAt;
+        if (fix != null && DateTime.now().difference(fix) > _lostAfter) {
+          _waitingSeconds = 0;
+          _setState(GpsState.waiting, '定位信号丢失，等待重新定位…');
+        }
+        return;
+      }
+      if (_state != GpsState.waiting) return;
+      _waitingSeconds += 5;
+      final status = switch (_waitingSeconds) {
+        >= 120 => '已等待 120 秒仍无定位：请到室外；若持续无定位请检查手机 GPS 是否可用',
+        >= 60 => '已等待 60 秒无定位：请到室外；仍无定位可能是手机 GPS 不可用',
+        >= 30 => '等待 GPS 定位…（已等待 30 秒，室内通常无卫星信号）',
+        >= 15 => '等待 GPS 定位…（已等待 15 秒）',
+        _ => '等待 GPS 定位…',
+      };
+      final thresholds = <int>[15, 30, 60, 120];
+      if (thresholds.contains(_waitingSeconds)) {
+        _log('等待定位 $_waitingSeconds 秒仍无信号：本轮仍会保持监听，请到室外重试');
+      }
+      _setState(GpsState.waiting, status);
+    });
+  }
+
+  void _stopHealthTimer() {
+    _healthTimer?.cancel();
+    _healthTimer = null;
   }
 
   Future<void> _stopListening() async {
+    _stopHealthTimer();
     await _subscription?.cancel();
     _subscription = null;
     _fixAt = null;
@@ -224,12 +286,13 @@ class GpsService extends ChangeNotifier {
     _altitudeM = null;
     _accuracyM = null;
     if (_disposed) return;
-    _state = GpsState.off;
-    _status = 'GPS 未开启';
-    _notify();
+    _setState(GpsState.off, 'GPS 未开启');
   }
 
   void _setState(GpsState state, String status) {
+    if (_state != state || _status != status) {
+      _log('状态：${_state.name} → ${state.name}（$status）');
+    }
     _state = state;
     _status = status;
     _notify();
@@ -249,6 +312,7 @@ class GpsService extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _stopHealthTimer();
     unawaited(_subscription?.cancel());
     _subscription = null;
     super.dispose();

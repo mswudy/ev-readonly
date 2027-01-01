@@ -195,7 +195,7 @@ class CarSettingsPage extends StatelessWidget {
                     icon: Icons.cloud_upload_outlined,
                     title: '自动上传测试记录',
                     subtitle: diagnosticUploader.configured
-                        ? '有新日志时自动发送到你的 N1（约每 20 秒检查一次）'
+                        ? '有新日志时自动发送到你的 N1（约每 60 秒检查一次）'
                         : '未配置上传地址或令牌',
                     value: diagnosticUploader.enabled,
                     onChanged: diagnosticUploader.configured

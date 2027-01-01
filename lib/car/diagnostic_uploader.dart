@@ -32,7 +32,9 @@ class DiagnosticUploader extends ChangeNotifier {
     String? endpoint,
     String? token,
     this.client,
-    this.interval = const Duration(seconds: 20),
+    // 60 s instead of 20 s: less mobile-data radio activity while the weak BLE
+    // links are active, and the local diary buffer holds ~10 minutes anyway.
+    this.interval = const Duration(seconds: 60),
     this.initialDelay = const Duration(seconds: 4),
   }) : endpoint = (endpoint ?? kDiagnosticUploadEndpoint).trim(),
        token = (token ?? kDiagnosticUploadToken).trim(),
