@@ -33,8 +33,13 @@ void main() {
       expect(
         manifest,
         contains(
-          '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" '
-          'android:maxSdkVersion="30"',
+          '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"',
+        ),
+      );
+      expect(
+        manifest,
+        contains(
+          '<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"',
         ),
       );
       expect(

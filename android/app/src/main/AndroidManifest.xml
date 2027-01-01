@@ -13,10 +13,13 @@
          switch for this app the first time. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Android 11 and below: legacy Bluetooth + BLE scan location permission. -->
+    <!-- Android 11 and below: legacy Bluetooth + BLE scan location permission.
+         Location is also used by the optional on-device GPS helper (compass,
+         altitude, speed cross-check); it is never uploaded. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!-- Android 12+: BLE scan/connect. We never derive physical location. -->
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />

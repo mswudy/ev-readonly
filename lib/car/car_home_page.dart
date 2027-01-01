@@ -10,6 +10,7 @@ import 'car_dashboard_page.dart';
 import 'car_metrics.dart';
 import 'car_settings_page.dart';
 import 'diagnostic_uploader.dart';
+import 'gps_service.dart';
 import 'trip_computer.dart';
 
 /// Root of the offline Android car edition.
@@ -35,6 +36,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   late final DiagnosticUploader _diagnosticUploader;
   late final AppUpdater _appUpdater;
   late final TripComputer _trip;
+  late final GpsService _gps;
   int? _promptedUpdateVersion;
 
   EvBleController get ble => widget.ble;
@@ -44,6 +46,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     super.initState();
     _wheelCircumferenceMm = ValueNotifier<int>(kCarDefaultWheelCircumferenceMm);
     _trip = TripComputer(ble: ble, wheelCircumferenceMm: _wheelCircumferenceMm);
+    _gps = GpsService();
     _diagnosticUploader = DiagnosticUploader();
     _appUpdater = AppUpdater();
     _appUpdater.addListener(_onUpdaterChanged);
@@ -52,6 +55,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     unawaited(_loadWheelCalibration());
     unawaited(_startTestLog());
     unawaited(_trip.start());
+    unawaited(_gps.start());
     unawaited(_diagnosticUploader.start());
     unawaited(_appUpdater.start());
   }
@@ -78,6 +82,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _appUpdater.removeListener(_onUpdaterChanged);
     _appUpdater.dispose();
+    _gps.dispose();
     _trip.dispose();
     _wheelCircumferenceMm.dispose();
     _diagnosticUploader.dispose();
@@ -130,6 +135,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
               ble: ble,
               wheelCircumferenceMm: _wheelCircumferenceMm,
               trip: _trip,
+              gps: _gps,
               appUpdater: _appUpdater,
               onOpenSettings: () => _selectTab(1),
             ),
@@ -138,6 +144,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
               wheelCircumferenceMm: _wheelCircumferenceMm,
               diagnosticUploader: _diagnosticUploader,
               appUpdater: _appUpdater,
+              gps: _gps,
             ),
           ],
         );

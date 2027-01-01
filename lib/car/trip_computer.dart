@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -7,6 +8,78 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../ble/ev_ble_controller.dart';
 import 'car_metrics.dart';
 import 'car_telemetry.dart';
+
+/// One local ride, saved after the scooter has been stationary for 3 minutes
+/// (or when the app is closed/reset while a qualifying ride is in progress).
+class RideRecord {
+  const RideRecord({
+    required this.startedAt,
+    required this.endedAt,
+    required this.distanceKm,
+    required this.movingMs,
+    required this.maxSpeedKmh,
+    required this.energyWh,
+  });
+
+  final DateTime startedAt;
+  final DateTime endedAt;
+  final double distanceKm;
+  final int movingMs;
+  final double maxSpeedKmh;
+  final double energyWh;
+
+  double? get avgSpeedKmh {
+    if (movingMs <= 0 || distanceKm <= 0) return null;
+    return distanceKm / (movingMs / 3600000.0);
+  }
+
+  double? get whPerKm {
+    if (distanceKm < 0.1 || energyWh <= 0) return null;
+    return energyWh / distanceKm;
+  }
+
+  Map<String, Object> toJson() => <String, Object>{
+    'startedAt': startedAt.toIso8601String(),
+    'endedAt': endedAt.toIso8601String(),
+    'distanceKm': distanceKm,
+    'movingMs': movingMs,
+    'maxSpeedKmh': maxSpeedKmh,
+    'energyWh': energyWh,
+  };
+
+  static RideRecord? tryParse(Object? decoded) {
+    if (decoded is! Map) return null;
+    final json = Map<String, dynamic>.from(decoded);
+    final started = DateTime.tryParse('${json['startedAt'] ?? ''}');
+    final ended = DateTime.tryParse('${json['endedAt'] ?? ''}');
+    final distance = json['distanceKm'];
+    final moving = json['movingMs'];
+    final maxSpeed = json['maxSpeedKmh'];
+    final energy = json['energyWh'];
+    if (started == null || ended == null) return null;
+    if (distance is! num ||
+        moving is! num ||
+        maxSpeed is! num ||
+        energy is! num) {
+      return null;
+    }
+    if (!distance.isFinite ||
+        distance < 0 ||
+        moving < 0 ||
+        maxSpeed < 0 ||
+        energy < 0) {
+      return null;
+    }
+    return RideRecord(
+      startedAt: started,
+      endedAt: ended,
+      distanceKm: distance.toDouble(),
+      movingMs: moving.toInt(),
+      maxSpeedKmh: maxSpeed.toDouble(),
+      energyWh: energy.toDouble(),
+    );
+  }
+}
 
 /// Foreground trip totals for the car dashboard.
 ///
@@ -35,8 +108,13 @@ class TripComputer extends ChangeNotifier {
   static const String _prefsMovingMs = 'ev_trip_moving_ms';
   static const String _prefsMaxSpeed = 'ev_trip_max_speed_kmh';
   static const String _prefsEnergyWh = 'ev_trip_energy_wh';
+  static const String _prefsRideRecords = 'ev_ride_records';
   static const int _maxGapSeconds = 5;
+  static const int _idleFinishSeconds = 180;
   static const double _minKmForConsumption = 2.0;
+  static const double _minRideKm = 0.2;
+  static const int _minRideMovingMs = 30000;
+  static const int _maxRideRecords = 20;
 
   final EvBleController _evBle;
   final ValueListenable<int> _wheel;
@@ -63,6 +141,17 @@ class TripComputer extends ChangeNotifier {
   double _todayMaxSpeedKmh = 0;
   double _todayEnergyWh = 0;
 
+  // Current ride: starts at the first movement sample and is saved after three
+  // minutes without movement (or on dispose/reset if it qualifies).
+  bool _rideActive = false;
+  DateTime? _rideStartedAt;
+  DateTime? _rideLastMovingAt;
+  double _rideDistanceKm = 0;
+  int _rideMovingMs = 0;
+  double _rideMaxSpeedKmh = 0;
+  double _rideEnergyWh = 0;
+  final List<RideRecord> _records = <RideRecord>[];
+
   double get sessionDistanceKm => _sessionDistanceKm;
   int get sessionMovingMs => _sessionMovingMs;
   Duration get sessionMovingTime => Duration(milliseconds: _sessionMovingMs);
@@ -75,6 +164,7 @@ class TripComputer extends ChangeNotifier {
   Duration get todayMovingTime => Duration(milliseconds: _todayMovingMs);
   double get todayMaxSpeedKmh => _todayMaxSpeedKmh;
   double get todayEnergyWh => _todayEnergyWh;
+  List<RideRecord> get rideRecords => List<RideRecord>.unmodifiable(_records);
 
   double? _avgSpeed(double km, int movingMs) {
     if (movingMs <= 0 || km <= 0) return null;
@@ -151,6 +241,25 @@ class TripComputer extends ChangeNotifier {
         _todayMaxSpeedKmh = math.max(0, prefs.getDouble(_prefsMaxSpeed) ?? 0);
         _todayEnergyWh = math.max(0, prefs.getDouble(_prefsEnergyWh) ?? 0);
       }
+      final rawRecords = prefs.getString(_prefsRideRecords);
+      if (rawRecords != null && rawRecords.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawRecords);
+          if (decoded is List) {
+            final parsed =
+                decoded
+                    .map(RideRecord.tryParse)
+                    .whereType<RideRecord>()
+                    .toList()
+                  ..sort((a, b) => b.startedAt.compareTo(a.startedAt));
+            _records
+              ..clear()
+              ..addAll(parsed.take(_maxRideRecords));
+          }
+        } catch (_) {
+          // Corrupt history is ignored; today's totals still work.
+        }
+      }
     } catch (_) {
       // Storage unavailable: totals still work for this session in memory.
     }
@@ -183,6 +292,7 @@ class TripComputer extends ChangeNotifier {
       _persistMaybe(now, force: true);
       return;
     }
+    _maybeFinishRide(now);
     final dt = dtMs / 1000.0;
     final telemetry = CarTelemetry.from(
       ble: _evBle,
@@ -201,20 +311,91 @@ class TripComputer extends ChangeNotifier {
       if (speed > 0.5) {
         _sessionMovingMs += dtMs;
         _todayMovingMs += dtMs;
+        if (!_rideActive) {
+          _rideActive = true;
+          _rideStartedAt = now;
+          _rideDistanceKm = 0;
+          _rideMovingMs = 0;
+          _rideMaxSpeedKmh = 0;
+          _rideEnergyWh = 0;
+        }
+        _rideLastMovingAt = now;
+        _rideDistanceKm += km;
+        _rideMovingMs += dtMs;
+        if (speed > _rideMaxSpeedKmh) _rideMaxSpeedKmh = speed;
       }
       changed = true;
     }
+    final movingNow =
+        telemetry.controllerLink == CarLinkState.live &&
+        (telemetry.speedKmh ?? 0) > 0.5;
     if (telemetry.bmsLink == CarLinkState.live && telemetry.bms != null) {
       final b = telemetry.bms!;
       final wh = b.packVoltageVolts * b.currentAmps * dt / 3600.0;
       if (wh.isFinite) {
         _sessionEnergyWh = math.max(0, _sessionEnergyWh + wh);
         _todayEnergyWh = math.max(0, _todayEnergyWh + wh);
+        // Ride energy only accumulates while the ride is actually moving, so
+        // the trailing idle minutes before a ride is finalised do not inflate
+        // its Wh/km figure.
+        if (_rideActive && movingNow) {
+          _rideEnergyWh = math.max(0, _rideEnergyWh + wh);
+        }
         changed = true;
       }
     }
+    _maybeFinishRide(now);
     _persistMaybe(now);
     if (changed) _notify();
+  }
+
+  void _maybeFinishRide(DateTime now) {
+    if (!_rideActive) return;
+    final last = _rideLastMovingAt;
+    if (last == null) {
+      _clearActiveRide();
+      return;
+    }
+    if (now.difference(last) >= const Duration(seconds: _idleFinishSeconds)) {
+      _finishRide(endAt: last);
+    }
+  }
+
+  void _finishRide({required DateTime endAt}) {
+    final startedAt = _rideStartedAt;
+    final qualifies =
+        _rideActive &&
+        startedAt != null &&
+        _rideDistanceKm >= _minRideKm &&
+        _rideMovingMs >= _minRideMovingMs;
+    if (qualifies) {
+      _records.insert(
+        0,
+        RideRecord(
+          startedAt: startedAt,
+          endedAt: endAt.isAfter(startedAt) ? endAt : startedAt,
+          distanceKm: _rideDistanceKm,
+          movingMs: _rideMovingMs,
+          maxSpeedKmh: _rideMaxSpeedKmh,
+          energyWh: _rideEnergyWh,
+        ),
+      );
+      while (_records.length > _maxRideRecords) {
+        _records.removeLast();
+      }
+      unawaited(_persist());
+    }
+    _clearActiveRide();
+  }
+
+  void _clearActiveRide() {
+    _rideActive = false;
+    _rideStartedAt = null;
+    _rideLastMovingAt = null;
+    _rideDistanceKm = 0;
+    _rideMovingMs = 0;
+    _rideMaxSpeedKmh = 0;
+    _rideEnergyWh = 0;
   }
 
   void _rollDay(String newDay) {
@@ -230,6 +411,7 @@ class TripComputer extends ChangeNotifier {
   void resetSession() {
     if (_disposed) return;
     final now = _clock();
+    _finishRide(endAt: _rideLastMovingAt ?? now);
     _sessionStart = now;
     _sessionDistanceKm = 0;
     _sessionMovingMs = 0;
@@ -244,6 +426,7 @@ class TripComputer extends ChangeNotifier {
   void resetToday() {
     if (_disposed) return;
     final now = _clock();
+    _finishRide(endAt: _rideLastMovingAt ?? now);
     _dayKey = _dayKeyFor(now);
     _todayDistanceKm = 0;
     _todayMovingMs = 0;
@@ -279,6 +462,10 @@ class TripComputer extends ChangeNotifier {
       await prefs.setInt(_prefsMovingMs, _todayMovingMs);
       await prefs.setDouble(_prefsMaxSpeed, _todayMaxSpeedKmh);
       await prefs.setDouble(_prefsEnergyWh, _todayEnergyWh);
+      await prefs.setString(
+        _prefsRideRecords,
+        jsonEncode(_records.map((record) => record.toJson()).toList()),
+      );
     } catch (_) {
       // Best effort only.
     }
@@ -288,12 +475,21 @@ class TripComputer extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  /// Clears the saved ride history (not today's running totals).
+  Future<void> clearRideRecords() async {
+    if (_disposed) return;
+    _records.clear();
+    await _persist();
+    _notify();
+  }
+
   @override
   void dispose() {
     if (_disposed) return;
     _disposed = true;
     _timer?.cancel();
     _timer = null;
+    _finishRide(endAt: _rideLastMovingAt ?? _clock());
     // Persist the latest totals on the way out without waiting for the timer.
     unawaited(_persist());
     super.dispose();

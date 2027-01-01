@@ -8,7 +8,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../ble/ev_ble_controller.dart';
 import '../ui/app_theme.dart';
 import 'app_updater.dart';
+import 'car_metrics.dart';
 import 'car_telemetry.dart';
+import 'gps_service.dart';
 import 'trip_computer.dart';
 
 /// Local-first Android car dashboard.
@@ -24,6 +26,7 @@ class CarDashboardPage extends StatefulWidget {
     required this.ble,
     required this.wheelCircumferenceMm,
     required this.trip,
+    required this.gps,
     this.appUpdater,
     this.onOpenSettings,
   });
@@ -31,6 +34,7 @@ class CarDashboardPage extends StatefulWidget {
   final EvBleController ble;
   final ValueListenable<int> wheelCircumferenceMm;
   final TripComputer trip;
+  final GpsService gps;
   final AppUpdater? appUpdater;
   final VoidCallback? onOpenSettings;
 
@@ -111,6 +115,7 @@ class _CarDashboardPageState extends State<CarDashboardPage> {
         widget.ble,
         widget.wheelCircumferenceMm,
         widget.trip,
+        widget.gps,
         ?updater,
       ]),
       builder: (context, _) {
@@ -160,6 +165,7 @@ class _CarDashboardPageState extends State<CarDashboardPage> {
                       _TripPage(
                         telemetry: telemetry,
                         trip: widget.trip,
+                        gps: widget.gps,
                         landscape: landscape,
                       ),
                     ],
@@ -1267,11 +1273,13 @@ class _TripPage extends StatelessWidget {
   const _TripPage({
     required this.telemetry,
     required this.trip,
+    required this.gps,
     required this.landscape,
   });
 
   final CarTelemetry telemetry;
   final TripComputer trip;
+  final GpsService gps;
   final bool landscape;
 
   Future<void> _confirmReset(
@@ -1341,6 +1349,8 @@ class _TripPage extends StatelessWidget {
       ),
     );
     final rangeCard = _TripRangeCard(telemetry: telemetry, trip: trip);
+    final gpsCard = _GpsCard(gps: gps, telemetry: telemetry);
+    final historyCard = _RideHistoryCard(trip: trip);
     final note = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Text(
@@ -1374,7 +1384,15 @@ class _TripPage extends StatelessWidget {
               flex: 12,
               child: SingleChildScrollView(
                 child: Column(
-                  children: [todayCard, const SizedBox(height: 8), rangeCard],
+                  children: [
+                    todayCard,
+                    const SizedBox(height: 8),
+                    rangeCard,
+                    const SizedBox(height: 8),
+                    gpsCard,
+                    const SizedBox(height: 8),
+                    historyCard,
+                  ],
                 ),
               ),
             ),
@@ -1397,6 +1415,10 @@ class _TripPage extends StatelessWidget {
           todayCard,
           const SizedBox(height: 10),
           rangeCard,
+          const SizedBox(height: 10),
+          gpsCard,
+          const SizedBox(height: 10),
+          historyCard,
           const SizedBox(height: 8),
           note,
         ],
@@ -1589,6 +1611,287 @@ class _Fact extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _RideHistoryCard extends StatelessWidget {
+  const _RideHistoryCard({required this.trip});
+
+  final TripComputer trip;
+
+  String _timeLabel(RideRecord record) {
+    final start = record.startedAt.toLocal();
+    final end = record.endedAt.toLocal();
+    final now = DateTime.now();
+    String two(int value) => value.toString().padLeft(2, '0');
+    final sameDay =
+        start.year == now.year &&
+        start.month == now.month &&
+        start.day == now.day;
+    final date = sameDay ? '今天' : '${start.month}-${start.day}';
+    final endPart = '${two(end.hour)}:${two(end.minute)}';
+    return '$date ${two(start.hour)}:${two(start.minute)}–$endPart';
+  }
+
+  Future<void> _confirmClear(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('清空骑行记录？'),
+        content: const Text('删除所有已保存的骑行记录（今天的累计与当前进行中的骑行不受影响）。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) await trip.clearRideRecords();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final records = trip.rideRecords;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                '骑行记录',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '共 ${records.length} 条 · 仅本机',
+                style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          if (records.isEmpty)
+            Text(
+              '还没有骑行记录。移动超过 0.2 km、持续 30 秒以上，并在停车 3 分钟后自动保存一程；关闭 App 或重置时会结算符合条件的进行中骑行。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 12.5,
+                height: 1.35,
+              ),
+            )
+          else ...[
+            for (var i = 0; i < records.length; i++) ...[
+              if (i > 0)
+                Divider(
+                  height: 1,
+                  color: scheme.outlineVariant.withValues(alpha: 0.6),
+                ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _timeLabel(records[i]),
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${carTripDistanceText(records[i].distanceKm)} · '
+                      '${carDurationText(Duration(milliseconds: records[i].movingMs))} · '
+                      '平均 ${records[i].avgSpeedKmh?.round() ?? '--'} km/h · '
+                      '最高 ${records[i].maxSpeedKmh.round()} km/h',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 12.5,
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      '能耗 ${records[i].energyWh.round()} Wh · 电耗 '
+                      '${records[i].whPerKm == null ? '--' : '${records[i].whPerKm!.toStringAsFixed(1)} Wh/km'}',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => _confirmClear(context),
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                label: const Text('清空记录'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _GpsCard extends StatelessWidget {
+  const _GpsCard({required this.gps, required this.telemetry});
+
+  final GpsService gps;
+  final CarTelemetry telemetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final Widget body;
+    if (!gps.enabled) {
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'GPS 辅助未开启',
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '方向、海拔、GPS 与控制器速度对照、轮周校准参考；仅在本机使用，不上传位置。',
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontSize: 12.5,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 8),
+          FilledButton.tonalIcon(
+            onPressed: () => gps.setEnabled(true),
+            icon: const Icon(Icons.my_location_rounded, size: 18),
+            label: const Text('开启 GPS 辅助'),
+          ),
+        ],
+      );
+    } else if (!gps.active) {
+      final state = gps.state;
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                'GPS 辅助',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  gps.status,
+                  style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (state == GpsState.serviceDisabled)
+                OutlinedButton.icon(
+                  onPressed: gps.openLocationSettings,
+                  icon: const Icon(Icons.location_searching_rounded, size: 18),
+                  label: const Text('打开定位开关'),
+                ),
+              if (state == GpsState.permissionDenied ||
+                  state == GpsState.permissionDeniedForever)
+                OutlinedButton.icon(
+                  onPressed: gps.openAppSettings,
+                  icon: const Icon(Icons.settings_rounded, size: 18),
+                  label: const Text('打开应用设置'),
+                ),
+              TextButton.icon(
+                onPressed: gps.retry,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('重试'),
+              ),
+            ],
+          ),
+        ],
+      );
+    } else {
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                'GPS 辅助',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '仅本机使用',
+                style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _FactGrid(
+            facts: <(String, String)>[
+              ('方向', gps.headingText),
+              ('海拔', gps.altitudeText),
+              ('GPS 速度', gps.speedText),
+              ('定位精度', gps.accuracyText),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '控制器速度 ${telemetry.speedText} km/h；轮周校准页可对比两者获得周长建议。',
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontSize: 12,
+              height: 1.3,
+            ),
+          ),
+        ],
+      );
+    }
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      child: body,
     );
   }
 }

@@ -317,4 +317,165 @@ void main() {
     expect(second.todayEnergyWh, closeTo(savedEnergy, 1e-9));
     expect(second.sessionDistanceKm, 0);
   });
+
+  test('saves a qualifying ride after 3 minutes without movement', () async {
+    var now = DateTime(2027, 1, 2, 10, 0, 0);
+    final ble = FakeCarBle(
+      bms: sampleBms(updatedAt: now, current: 1),
+      controller: sampleController(updatedAt: now),
+    );
+    final wheel = ValueNotifier<int>(1402);
+    final trip = TripComputer(
+      ble: ble,
+      wheelCircumferenceMm: wheel,
+      autoTick: false,
+      clock: () => now,
+    );
+    addTearDown(() {
+      trip.dispose();
+      wheel.dispose();
+    });
+    await trip.start();
+
+    for (var i = 0; i < 60; i++) {
+      now = now.add(const Duration(seconds: 1));
+      ble.bmsValue = sampleBms(updatedAt: now);
+      ble.controllerValue = sampleController(updatedAt: now);
+      trip.tick();
+    }
+    expect(trip.rideRecords, isEmpty);
+
+    // Stand still for 181 seconds with fresh readings; the ride is finalised
+    // after 180 seconds without movement.
+    for (var i = 0; i < 181; i++) {
+      now = now.add(const Duration(seconds: 1));
+      ble.bmsValue = sampleBms(updatedAt: now, current: 1);
+      ble.controllerValue = sampleController(updatedAt: now, rpm: 0);
+      trip.tick();
+    }
+
+    expect(trip.rideRecords, hasLength(1));
+    final ride = trip.rideRecords.single;
+    expect(ride.distanceKm, closeTo(1.402, 0.01));
+    expect(ride.movingMs, 60000);
+    expect(ride.maxSpeedKmh, closeTo(84.12, 0.01));
+    expect(ride.energyWh, closeTo(13.083, 0.02));
+    expect(ride.avgSpeedKmh, closeTo(84.12, 0.2));
+    expect(ride.whPerKm, closeTo(9.33, 0.05));
+    expect(ride.endedAt.isBefore(now), isTrue);
+  });
+
+  test('a short ride under 30 s or 0.2 km is not saved', () async {
+    var now = DateTime(2027, 1, 2, 10, 0, 0);
+    final ble = FakeCarBle(
+      bms: sampleBms(updatedAt: now),
+      controller: sampleController(updatedAt: now),
+    );
+    final wheel = ValueNotifier<int>(1402);
+    final trip = TripComputer(
+      ble: ble,
+      wheelCircumferenceMm: wheel,
+      autoTick: false,
+      clock: () => now,
+    );
+    addTearDown(() {
+      trip.dispose();
+      wheel.dispose();
+    });
+    await trip.start();
+
+    for (var i = 0; i < 10; i++) {
+      now = now.add(const Duration(seconds: 1));
+      ble.bmsValue = sampleBms(updatedAt: now);
+      ble.controllerValue = sampleController(updatedAt: now);
+      trip.tick();
+    }
+    for (var i = 0; i < 181; i++) {
+      now = now.add(const Duration(seconds: 1));
+      ble.bmsValue = sampleBms(updatedAt: now);
+      ble.controllerValue = sampleController(updatedAt: now, rpm: 0);
+      trip.tick();
+    }
+
+    expect(trip.rideRecords, isEmpty);
+  });
+
+  test(
+    'dispose finalises an active qualifying ride and history persists',
+    () async {
+      var now = DateTime(2027, 1, 2, 10, 0, 0);
+      final ble = FakeCarBle(
+        bms: sampleBms(updatedAt: now),
+        controller: sampleController(updatedAt: now),
+      );
+      final wheel = ValueNotifier<int>(1402);
+      final trip = TripComputer(
+        ble: ble,
+        wheelCircumferenceMm: wheel,
+        autoTick: false,
+        clock: () => now,
+      );
+      await trip.start();
+      for (var i = 0; i < 60; i++) {
+        now = now.add(const Duration(seconds: 1));
+        ble.bmsValue = sampleBms(updatedAt: now);
+        ble.controllerValue = sampleController(updatedAt: now);
+        trip.tick();
+      }
+      expect(trip.rideRecords, isEmpty);
+      trip.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      final second = TripComputer(
+        ble: ble,
+        wheelCircumferenceMm: wheel,
+        autoTick: false,
+        clock: () => now,
+      );
+      addTearDown(() {
+        second.dispose();
+        wheel.dispose();
+      });
+      await second.start();
+      expect(second.rideRecords, hasLength(1));
+      expect(second.rideRecords.single.distanceKm, closeTo(1.402, 0.01));
+      expect(second.todayDistanceKm, closeTo(1.402, 0.01));
+    },
+  );
+
+  test(
+    'clearRideRecords empties saved history without touching today',
+    () async {
+      var now = DateTime(2027, 1, 2, 10, 0, 0);
+      final ble = FakeCarBle(
+        bms: sampleBms(updatedAt: now),
+        controller: sampleController(updatedAt: now),
+      );
+      final wheel = ValueNotifier<int>(1402);
+      final trip = TripComputer(
+        ble: ble,
+        wheelCircumferenceMm: wheel,
+        autoTick: false,
+        clock: () => now,
+      );
+      addTearDown(() {
+        trip.dispose();
+        wheel.dispose();
+      });
+      await trip.start();
+      for (var i = 0; i < 60; i++) {
+        now = now.add(const Duration(seconds: 1));
+        ble.bmsValue = sampleBms(updatedAt: now);
+        ble.controllerValue = sampleController(updatedAt: now);
+        trip.tick();
+      }
+      trip.resetSession();
+      expect(trip.rideRecords, hasLength(1));
+      final todayBefore = trip.todayDistanceKm;
+
+      await trip.clearRideRecords();
+      expect(trip.rideRecords, isEmpty);
+      expect(trip.todayDistanceKm, todayBefore);
+    },
+  );
 }

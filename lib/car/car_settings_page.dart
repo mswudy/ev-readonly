@@ -10,7 +10,9 @@ import '../ui/settings_widgets.dart';
 import '../ui/test_log_page.dart';
 import 'app_updater.dart';
 import 'car_metrics.dart';
+import 'car_telemetry.dart';
 import 'diagnostic_uploader.dart';
+import 'gps_service.dart';
 
 /// Settings hub for the local-first Android car edition. Only local Bluetooth,
 /// wheel calibration, diagnostics, the optional diagnostic-log upload and
@@ -22,12 +24,14 @@ class CarSettingsPage extends StatelessWidget {
     required this.wheelCircumferenceMm,
     required this.diagnosticUploader,
     required this.appUpdater,
+    required this.gps,
   });
 
   final EvBleController ble;
   final ValueNotifier<int> wheelCircumferenceMm;
   final DiagnosticUploader diagnosticUploader;
   final AppUpdater appUpdater;
+  final GpsService gps;
 
   static const String _wheelPresetKey = 'ev_ride_wheel_preset';
   static const String _wheelCircumferenceKey = 'ev_ride_wheel_circumference_mm';
@@ -38,8 +42,11 @@ class CarSettingsPage extends StatelessWidget {
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (_) =>
-          _WheelCalibrationSheet(initialMm: wheelCircumferenceMm.value),
+      builder: (_) => _WheelCalibrationSheet(
+        initialMm: wheelCircumferenceMm.value,
+        gps: gps,
+        ble: ble,
+      ),
     );
     if (choice == null) return;
     try {
@@ -90,6 +97,7 @@ class CarSettingsPage extends StatelessWidget {
         TestLog.instance,
         diagnosticUploader,
         appUpdater,
+        gps,
       ]),
       builder: (context, _) {
         final bms = ble.bmsName?.trim();
@@ -165,6 +173,19 @@ class CarSettingsPage extends StatelessWidget {
                 ],
               ),
             ),
+            const SectionHeader(title: '定位与辅助'),
+            AppCard(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+              child: SettingsSwitchRow(
+                icon: Icons.my_location_rounded,
+                title: 'GPS 辅助',
+                subtitle: gps.enabled
+                    ? '${gps.status} · 方向/海拔/速度对照/轮周校准参考 · 仅本机使用'
+                    : '方向/海拔/速度对照/轮周校准参考 · 仅本机使用，不上传',
+                value: gps.enabled,
+                onChanged: (value) => gps.setEnabled(value),
+              ),
+            ),
             const SectionHeader(title: '诊断日志上传'),
             AppCard(
               padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
@@ -227,9 +248,15 @@ class CarSettingsPage extends StatelessWidget {
 }
 
 class _WheelCalibrationSheet extends StatefulWidget {
-  const _WheelCalibrationSheet({required this.initialMm});
+  const _WheelCalibrationSheet({
+    required this.initialMm,
+    required this.gps,
+    required this.ble,
+  });
 
   final int initialMm;
+  final GpsService gps;
+  final EvBleController ble;
 
   @override
   State<_WheelCalibrationSheet> createState() => _WheelCalibrationSheetState();
@@ -306,6 +333,92 @@ class _WheelCalibrationSheetState extends State<_WheelCalibrationSheet> {
             Text(
               '时速由控制器转速 × 后轮滚动周长换算，是估算值，不是原车表显。载重、胎压和磨损会带来约 ±2–3% 误差。',
               style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
+            ),
+            const SizedBox(height: AppSpace.sm),
+            AnimatedBuilder(
+              animation: Listenable.merge(<Listenable>[widget.gps, widget.ble]),
+              builder: (context, _) {
+                final telemetry = CarTelemetry.from(
+                  ble: widget.ble,
+                  wheelCircumferenceMm: widget.initialMm,
+                );
+                final controllerSpeed =
+                    telemetry.controllerLink == CarLinkState.live
+                    ? telemetry.speedKmh
+                    : null;
+                final suggestion = widget.gps.suggestedWheelCircumference(
+                  currentWheelMm: widget.initialMm,
+                  controllerSpeedKmh: controllerSpeed,
+                );
+                return Container(
+                  margin: const EdgeInsets.only(bottom: AppSpace.xs),
+                  padding: const EdgeInsets.all(AppSpace.md),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: scheme.outlineVariant.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'GPS 辅助参考',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      if (!widget.gps.enabled)
+                        Text(
+                          '在设置里开启「GPS 辅助」后，可用 GPS 速度与控制器速度的比值得到轮周建议（仅本机使用）。',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 12.5,
+                            height: 1.35,
+                          ),
+                        )
+                      else if (suggestion != null) ...[
+                        Text(
+                          'GPS ${widget.gps.speedText} · 控制器 ${telemetry.speedText} km/h'
+                          '（定位精度 ${widget.gps.accuracyText}）',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '建议轮周 $suggestion mm（当前 ${widget.initialMm} mm）',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        OutlinedButton.icon(
+                          onPressed: () => setState(() {
+                            _preset = 'custom';
+                            _customController.text = '$suggestion';
+                            _error = null;
+                          }),
+                          icon: const Icon(Icons.check_rounded, size: 18),
+                          label: const Text('采用建议（可再修改）'),
+                        ),
+                      ] else
+                        Text(
+                          '暂时没有可用样本：需要 GPS 与控制器速度都 ≥ 15 km/h、GPS 精度 ≤ 25 m。'
+                          '当前 GPS ${widget.gps.speedText} · 控制器 ${telemetry.speedText} km/h。',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 12.5,
+                            height: 1.35,
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
             ),
             const SizedBox(height: AppSpace.md),
             for (final p in kCarWheelPresets)
