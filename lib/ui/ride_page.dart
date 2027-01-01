@@ -213,7 +213,9 @@ class _RidePageState extends State<RidePage> {
               rangeValue = remainingKwh / (whPerKm / 1000.0);
               rangeHint = learned != null ? '按实测电耗' : '按默认电耗';
             } else {
-              rangeHint = '数据不足';
+              rangeHint = (soc == null && cloud.isLoggedIn && cloud.isBusy)
+                  ? '加载中'
+                  : '数据不足';
             }
             final rangeKm = rangeKmFromEstimate(rangeValue);
 
@@ -222,6 +224,15 @@ class _RidePageState extends State<RidePage> {
                 (snap != null || widgets != null || battery != null);
             final hasAnyData =
                 bms != null || controller != null || hasCloud || soc != null;
+            // Once the account is connected or a device has been selected,
+            // show the dashboard frame (with placeholders) instead of the
+            // onboarding card while data is still arriving. The onboarding
+            // card is only for a genuinely empty, logged-out first launch.
+            final showDashboard =
+                hasAnyData ||
+                cloud.isLoggedIn ||
+                ble.bmsWanted ||
+                ble.controllerWanted;
             final vehicleName =
                 snap?.vehicleName ??
                 widgets?.vehicleName ??
@@ -250,6 +261,8 @@ class _RidePageState extends State<RidePage> {
               hasCloud: hasCloud,
               snap: snap,
               widgets: widgets,
+              cloudLoggedIn: cloud.isLoggedIn,
+              cloudBusy: cloud.isBusy,
             );
             final bmsStatus = _liveStatus(
               live: bms != null,
@@ -303,7 +316,7 @@ class _RidePageState extends State<RidePage> {
                                 : statusParts.join('  ·  '),
                           ),
                           const SizedBox(height: AppSpace.lg),
-                          if (!hasAnyData)
+                          if (!showDashboard)
                             _buildGetStartedCard(context)
                           else ...[
                             const Spacer(),
@@ -331,7 +344,7 @@ class _RidePageState extends State<RidePage> {
                             ),
                             const Spacer(),
                           ],
-                          if (!hasAnyData) const Spacer(),
+                          if (!showDashboard) const Spacer(),
                           Padding(
                             padding: const EdgeInsets.only(top: AppSpace.xl),
                             child: Text(
@@ -1244,6 +1257,8 @@ String _dashboardSubtitle({
   required bool hasCloud,
   ZeehoVehicleSnapshot? snap,
   ZeehoVehicleWidgets? widgets,
+  bool cloudLoggedIn = false,
+  bool cloudBusy = false,
 }) {
   if (hasCloud) {
     final at = snap?.updatedAt ?? widgets?.locationTime;
@@ -1254,6 +1269,8 @@ String _dashboardSubtitle({
     final at = bms?.updatedAt ?? controller!.updatedAt;
     return '实时数据 · 更新 ${formatClock(at)}';
   }
+  if (cloudBusy) return '正在刷新极核云端…';
+  if (cloudLoggedIn) return '极核云端 · 正在等待数据';
   return '连接设备或登录极核云端后显示数据';
 }
 

@@ -296,4 +296,56 @@ void main() {
       expect(find.text('按默认电耗'), findsNothing);
     },
   );
+
+  testWidgets(
+    'a logged-in account with no cloud data yet keeps the dashboard frame instead of onboarding',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      FlutterSecureStorage.setMockInitialValues(<String, String>{
+        'zeeho_app_id': testAppId,
+        'zeeho_app_secret': testAppSecret,
+        'zeeho_basic': testBasic,
+        'zeeho_token': accessToken,
+        'zeeho_user_id': testUserId,
+      });
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'zeeho_auto_refresh_minutes': 0,
+      });
+      final cloud = ZeehoCloudController(
+        httpClient: MockClient(
+          (_) async => http.Response('{"code":"500","message":"offline"}', 500),
+        ),
+      );
+      addTearDown(cloud.dispose);
+      final ble = EvBleController();
+      addTearDown(ble.dispose);
+
+      await cloud.start();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(cloud.isLoggedIn, isTrue);
+      expect(cloud.home?.snapshot, isNull);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: RidePage(ble: ble, cloud: cloud),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+
+      // No misleading "开始使用 / 前往设置" onboarding for a logged-in
+      // account that is merely waiting on (or failed to fetch) cloud data.
+      expect(find.text('开始使用'), findsNothing);
+      expect(find.text('前往设置'), findsNothing);
+      expect(find.byType(LiveReadingsCard), findsOneWidget);
+      expect(find.text('总里程'), findsOneWidget);
+      // The subtitle explains the pending state instead of inviting login.
+      expect(find.text('极核云端 · 正在等待数据'), findsOneWidget);
+    },
+  );
 }
