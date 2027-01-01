@@ -69,7 +69,7 @@ flutter build apk --release
 build\app\outputs\flutter-apk\app-release.apk
 ```
 
-首次成功构建记录（2027-01-01，0.9.1+25）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.0MB)`，52,437,222 字节，SHA-256 `c7f31a27fd1155cedc813a9d99e09c03414a0c8f2299ddab9a8c607246a17134`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。
+当前本地构建（2027-01-01，0.9.1+25，已含后胎 110/70-12 → 默认 1402 mm）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.0MB)`，52,437,222 字节，SHA-256 `99f732e4992d59dc943382e3cc7d57e6aadbad3133da23888f716466989c5f3a`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。
 
 说明：
 
