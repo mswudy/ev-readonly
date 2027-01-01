@@ -75,6 +75,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       messenger.setMockMethodCallHandler(_diagnostics, (call) async {
+        if (call.method == 'documentsPath') return null;
         expect(call.method, 'launchArguments');
         return <String>['Runner', '-evStartTab', 'cloud'];
       });
@@ -93,7 +94,8 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       messenger.setMockMethodCallHandler(
         _diagnostics,
-        (call) async => <String>['Runner'],
+        (call) async =>
+            call.method == 'documentsPath' ? null : <String>['Runner'],
       );
 
       await tester.pumpWidget(EvReadonlyApp(ble: EvBleController()));

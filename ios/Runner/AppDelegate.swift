@@ -29,10 +29,10 @@ import workmanager_apple
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    // QA/diagnostic channel: expose read-only process launch arguments so a
-    // developer launch can pick the initial tab for on-device checks (for
-    // example `-evStartTab cloud`). It only reads ProcessInfo.arguments; it
-    // grants no capability and is never used for credentials or data.
+    // Diagnostics channel: read-only process launch arguments (QA launches,
+    // e.g. `-evStartTab cloud`) plus this app's private Documents directory,
+    // where the local BLE test diary ("测试记录") is stored. It never exposes
+    // credentials or other apps' data.
     let diagnostics = FlutterMethodChannel(
       name: "evreadonly/diagnostics",
       binaryMessenger: engineBridge.applicationRegistrar.messenger()
@@ -40,6 +40,8 @@ import workmanager_apple
     diagnostics.setMethodCallHandler { call, result in
       if call.method == "launchArguments" {
         result(ProcessInfo.processInfo.arguments)
+      } else if call.method == "documentsPath" {
+        result(NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? "")
       } else {
         result(FlutterMethodNotImplemented)
       }

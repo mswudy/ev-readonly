@@ -6,6 +6,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../diagnostics/test_log.dart';
 import '../protocol/lingbo_protocol.dart';
 import '../protocol/read_only_gate.dart';
 import '../protocol/yanyang_protocol.dart';
@@ -125,6 +126,16 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   StreamSubscription<List<int>>? _controllerNotifySub;
   final LingboFrameAssembler _lingboAssembler = LingboFrameAssembler();
   DateTime? _controllerLastFrameAt;
+
+  // Test-diary throttling / de-duplication state.
+  DateTime _bmsLastLogAt = DateTime.fromMillisecondsSinceEpoch(0);
+  String _bmsLastLogSignature = '';
+  bool _bmsFirstReadingLogged = false;
+  String? _bmsLastLoggedError;
+  DateTime _controllerLastLogAt = DateTime.fromMillisecondsSinceEpoch(0);
+  String _controllerLastLogSignature = '';
+  bool _controllerFirstFrameLogged = false;
+  String? _controllerLastLoggedError;
 
   // ---------------------------------------------------------------- getters
 
@@ -272,6 +283,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     _setupError = null;
     _scanMap.clear();
     _isScanning = true;
+    _log('scan', '开始扫描附近蓝牙（15 秒，不按名称/服务过滤）');
     _notify();
 
     await _scanSub?.cancel();
@@ -279,6 +291,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _onScanResults,
       onError: (Object e) {
         _scanError = '扫描失败：${_friendlyError(e)}';
+        _log('scan', _scanError!);
         _notify();
       },
     );
@@ -295,10 +308,35 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
           .timeout(const Duration(seconds: 19));
     } catch (e) {
       _scanError = '扫描失败：${_friendlyError(e)}';
+      _log('scan', _scanError!);
     } finally {
       _isScanning = false;
       await _scanSub?.cancel();
       _scanSub = null;
+      final devices = scanResults;
+      if (devices.isEmpty) {
+        _log('scan', '扫描结束：未发现任何蓝牙设备');
+      } else {
+        _log('scan', '扫描结束：共发现 ${devices.length} 台设备（按信号强度排序）：');
+        for (final d in devices) {
+          _log(
+            'scan',
+            '· ${d.name} | RSSI ${d.rssi} dBm | '
+                '服务 ${d.services.isEmpty ? '(未广播)' : d.services.join('/')} | '
+                'ID尾 ${_deviceTail(d.id)}',
+          );
+        }
+        final lbmc = devices
+            .where((d) => d.name.toUpperCase().contains('LBMC'))
+            .toList();
+        _log(
+          'scan',
+          lbmc.isEmpty
+              ? '扫描结论：未发现名称含 LBMC 的设备；请对照上面的未命名设备与广播服务判断控制器是否在场'
+              : '扫描结论：发现名称含 LBMC 的设备 → '
+                    '${lbmc.map((d) => d.name).join('、')}',
+        );
+      }
       _notify();
     }
   }
@@ -323,6 +361,26 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
           previous.name != next.name ||
           previous.rssi != next.rssi ||
           !_sameStrings(previous.services, next.services)) {
+        if (previous == null) {
+          _log(
+            'scan',
+            '发现 ${next.name} | RSSI ${next.rssi} dBm | '
+                '服务 ${next.services.isEmpty ? '(未广播)' : next.services.join('/')} | '
+                'ID尾 ${_deviceTail(next.id)}',
+          );
+        } else {
+          if (previous.name != next.name && next.name != unnamedDeviceName) {
+            _log('scan', '设备名称识别：${next.name}（ID尾 ${_deviceTail(next.id)}）');
+          }
+          if (!_sameStrings(previous.services, next.services)) {
+            _log(
+              'scan',
+              '设备广播服务变化：${next.name} → '
+                  '${next.services.isEmpty ? '(未广播)' : next.services.join('/')}'
+                  '（ID尾 ${_deviceTail(next.id)}）',
+            );
+          }
+        }
         _scanMap[id] = next;
         changed = true;
       }
@@ -346,6 +404,12 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _notify();
       return;
     }
+    _log(
+      'select',
+      '选择为彦阳 BMS：${device.name}（RSSI ${device.rssi} dBm，'
+          '服务 ${device.services.isEmpty ? '(未广播)' : device.services.join('/')}，'
+          'ID尾 ${_deviceTail(device.id)}）',
+    );
     await stopScan();
     _bmsWanted = false;
     _bmsSession++;
@@ -371,6 +435,12 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _notify();
       return;
     }
+    _log(
+      'select',
+      '选择为凌博控制器：${device.name}（RSSI ${device.rssi} dBm，'
+          '服务 ${device.services.isEmpty ? '(未广播)' : device.services.join('/')}，'
+          'ID尾 ${_deviceTail(device.id)}）',
+    );
     await stopScan();
     _controllerWanted = false;
     _controllerSession++;
@@ -416,8 +486,15 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> connectSelected() async {
     await stopScan();
     _setupError = null;
+    _log(
+      'ble',
+      '点击连接已选设备：彦阳=${_bmsName ?? '未选'}；'
+          '控制器=${_controllerName ?? '未选'}；'
+          '控制器密码已保存=${_controllerPassword != null ? '是' : '否'}',
+    );
     if (_bmsId == null && _controllerId == null) {
       _setupError = '请先扫描并选择至少一个设备';
+      _log('ble', '未选择任何设备，连接未开始');
       _notify();
       return;
     }
@@ -427,6 +504,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       if (LingboProtocol.buildBondPayload(_controllerPassword ?? '') == null) {
         _controllerWanted = false;
         _controllerError = '请先输入凌博的 6 位数字连接密码';
+        _log('controller', '缺少合法的 6 位数字密码，控制器连接未开始');
       } else {
         _controllerWanted = true;
         _controllerError = null;
@@ -437,10 +515,16 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
 
     if (_bmsWanted) _restartBms();
     if (_controllerWanted) _restartController();
+    _log(
+      'ble',
+      '连接请求：彦阳=${_bmsWanted ? '启动' : '跳过'}；'
+          '控制器=${_controllerWanted ? '启动' : '跳过'}',
+    );
     _notify();
   }
 
   Future<void> disconnect() async {
+    _log('ble', '手动断开并清空读数');
     _bmsWanted = false;
     _controllerWanted = false;
     _bmsSession++;
@@ -470,6 +554,10 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
 
   void _restartBms() {
     _bmsSession++;
+    _bmsFirstReadingLogged = false;
+    _bmsLastLoggedError = null;
+    _bmsLastLogSignature = '';
+    _log('bms', '启动连接流程（设备=${_bmsName ?? _bmsId}）');
     _abortBmsPending(StateError('重新连接保护板'));
     unawaited(_bmsNotifySub?.cancel().catchError((_) {}));
     _bmsNotifySub = null;
@@ -501,6 +589,10 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         _bmsReading = null;
         _bmsPhase = LinkPhase.error;
         _bmsError = _bmsFriendlyError(e);
+        if (_bmsError != _bmsLastLoggedError) {
+          _bmsLastLoggedError = _bmsError;
+          _log('bms', '第 ${attempt + 1} 次连接/读取失败：$_bmsError');
+        }
         _notify();
       }
       if (!_canRun(session, _bmsWanted)) break;
@@ -535,6 +627,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       if (!_canRun(session, _bmsWanted)) return;
 
       final services = await device.discoverServices();
+      _log('bms', 'BLE 已连接；GATT 服务：${_describeServices(services)}');
       final ffe0 = _findService(services, 'ffe0');
       if (ffe0 == null) throw StateError('未找到彦阳 FFE0 服务');
       final notify = _findCharacteristic(ffe0, 'ffe1');
@@ -550,6 +643,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _bmsNotifySub = notifySub;
       await notify.setNotifyValue(true);
       if (!_canRun(session, _bmsWanted)) return;
+      _log('bms', '已找到 FFE0/FFE1/FFE2；订阅通知并开始只读 FC03 查询');
       _bmsPhase = LinkPhase.connected;
       _notify();
 
@@ -569,6 +663,12 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
           throw StateError('彦阳 B 代数据格式不匹配，请确认板型/固件');
         }
         _bmsReading = reading;
+        _bmsLastLoggedError = null;
+        if (!_bmsFirstReadingLogged) {
+          _bmsFirstReadingLogged = true;
+          _log('bms', '首帧读数解析成功（B 代，${reading.cellCount} 串）');
+        }
+        _maybeLogBmsReading(reading);
         _bmsPhase = LinkPhase.active;
         _bmsError = null;
         _notify();
@@ -657,6 +757,14 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
 
   void _restartController() {
     _controllerSession++;
+    _controllerFirstFrameLogged = false;
+    _controllerLastLoggedError = null;
+    _controllerLastLogSignature = '';
+    _log(
+      'controller',
+      '启动连接流程（设备=${_controllerName ?? _controllerId}；'
+          '密码已保存=${_controllerPassword != null ? '是' : '否'}）',
+    );
     unawaited(_controllerNotifySub?.cancel().catchError((_) {}));
     _controllerNotifySub = null;
     final old = _controllerDevice;
@@ -687,7 +795,12 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         if (!_isCurrentController(session)) break;
         _controllerReading = null;
         _controllerPhase = LinkPhase.error;
-        _controllerError = _controllerFriendlyError(e);
+        final friendly = _controllerFriendlyError(e);
+        _controllerError = friendly;
+        if (friendly != _controllerLastLoggedError) {
+          _controllerLastLoggedError = friendly;
+          _log('controller', '第 ${attempt + 1} 次连接/读取失败：$friendly');
+        }
         _notify();
       }
       if (!_canRun(session, _controllerWanted)) break;
@@ -721,6 +834,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       if (!_canRun(session, _controllerWanted)) return;
 
       final services = await device.discoverServices();
+      _log('controller', 'BLE 已连接；GATT 服务：${_describeServices(services)}');
       final fff0 = _findService(services, 'fff0');
       if (fff0 == null) throw StateError('未找到凌博 FFF0 服务');
       final rx = _findCharacteristic(fff0, 'fff1');
@@ -730,12 +844,14 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       final ffc0 = _findService(services, 'ffc0');
       final at = ffc0 == null ? null : _findCharacteristic(ffc0, 'ffc1');
       if (at == null) throw StateError('未找到凌博 FFC1 加密认证特征');
+      _log('controller', '已找到 FFF0(FFF1 通知/FFF2 写) 与 FFC0(FFC1 认证)');
 
       // Authentication write first; this is the only non-read write allowed.
       if (!ReadOnlyGate.allowsLingboBondWrite(bond)) {
         throw StateError('加密认证载荷未通过白名单');
       }
       await at.write(bond, withoutResponse: false, timeout: 5);
+      _log('controller', 'AT+BOND 认证写入完成（带响应，密码已隐藏）');
       await Future<void>.delayed(const Duration(milliseconds: 120));
       if (!_canRun(session, _controllerWanted)) return;
 
@@ -802,6 +918,12 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       final reading = LingboProtocol.parseRealtimeResponse(frame);
       if (reading == null) continue;
       _controllerReading = reading;
+      if (!_controllerFirstFrameLogged) {
+        _controllerFirstFrameLogged = true;
+        _log('controller', '首帧实时数据解析成功（AA55 0x22，RPM=${reading.rpm}）');
+      }
+      _controllerLastLoggedError = null;
+      _maybeLogControllerReading(reading);
       _controllerLastFrameAt = DateTime.now();
       _controllerPhase = LinkPhase.active;
       _controllerError = null;
@@ -818,6 +940,96 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   // ---------------------------------------------------------------- helpers
+
+  // ------------------------------------------------------------- test diary
+
+  void _log(String category, String message) {
+    TestLog.instance.add(category, message);
+  }
+
+  String _deviceTail(String id) {
+    if (id.length <= 8) return id;
+    return id.substring(id.length - 8);
+  }
+
+  String _describeServices(List<BluetoothService> services) {
+    final parts = <String>[];
+    for (final service in services.take(12)) {
+      final chars = service.characteristics
+          .take(8)
+          .map((c) => c.uuid.str.toUpperCase())
+          .join('/');
+      parts.add('${service.uuid.str.toUpperCase()}[$chars]');
+    }
+    if (services.length > 12) parts.add('…+${services.length - 12}');
+    return parts.isEmpty ? '(无)' : parts.join(' ');
+  }
+
+  void _maybeLogBmsReading(YanyangBReading reading) {
+    final now = DateTime.now();
+    final cells = reading.cellVoltages.whereType<double>().toList()..sort();
+    final minCell = cells.isEmpty ? '--' : cells.first.toStringAsFixed(3);
+    final maxCell = cells.isEmpty ? '--' : cells.last.toStringAsFixed(3);
+    final signature = [
+      reading.socPercent,
+      reading.packVoltageVolts.toStringAsFixed(2),
+      reading.currentAmps.toStringAsFixed(2),
+      minCell,
+      maxCell,
+      reading.mosTemperatureC?.toStringAsFixed(0),
+      reading.alarmBits,
+    ].join('|');
+    final sinceLast = now.difference(_bmsLastLogAt);
+    if (sinceLast < const Duration(seconds: 2)) return;
+    if (signature == _bmsLastLogSignature &&
+        sinceLast < const Duration(seconds: 15)) {
+      return;
+    }
+    _bmsLastLogAt = now;
+    _bmsLastLogSignature = signature;
+    _log(
+      'bms',
+      'SOC=${reading.socPercent ?? '--'}% '
+          '总压=${reading.packVoltageVolts.toStringAsFixed(2)}V '
+          '电流=${reading.currentAmps.toStringAsFixed(2)}A '
+          '状态=${reading.operatingStateLabel} '
+          '单体=${reading.cellCount}串 $minCell~${maxCell}V '
+          '容量=${reading.remainingCapacityAh?.toStringAsFixed(1) ?? '--'}/'
+          '${reading.designCapacityAh?.toStringAsFixed(1) ?? '--'}Ah '
+          'SOH=${reading.sohPercent ?? '--'}% 循环=${reading.cycles ?? '--'} '
+          'MOS=${reading.mosTemperatureC?.toStringAsFixed(0) ?? '--'}℃ '
+          '告警=0x${reading.alarmBits.toRadixString(16).toUpperCase()}',
+    );
+  }
+
+  void _maybeLogControllerReading(LingboRealtimeReading reading) {
+    final now = DateTime.now();
+    final signature = [
+      reading.rpm,
+      reading.busVoltageVolts?.toStringAsFixed(2),
+      reading.busCurrentAmps?.toStringAsFixed(2),
+      reading.gear,
+      reading.faultBits,
+    ].join('|');
+    final sinceLast = now.difference(_controllerLastLogAt);
+    if (sinceLast < const Duration(seconds: 2)) return;
+    if (signature == _controllerLastLogSignature &&
+        sinceLast < const Duration(seconds: 15)) {
+      return;
+    }
+    _controllerLastLogAt = now;
+    _controllerLastLogSignature = signature;
+    _log(
+      'controller',
+      'RPM=${reading.rpm} '
+          '母线=${reading.busVoltageVolts?.toStringAsFixed(2) ?? '--'}V/'
+          '${reading.busCurrentAmps?.toStringAsFixed(2) ?? '--'}A '
+          '控制器温度=${reading.controllerTemperatureC?.toStringAsFixed(0) ?? '--'}℃ '
+          '电机温度=${reading.motorTemperatureC?.toStringAsFixed(0) ?? '--'}℃ '
+          '挡位=${reading.gear ?? '--'} '
+          '故障=0x${reading.faultBits.toRadixString(16).toUpperCase()}',
+    );
+  }
 
   BluetoothService? _findService(
     List<BluetoothService> services,

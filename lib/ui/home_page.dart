@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../ble/ev_ble_controller.dart';
 import '../cloud/zeeho_cloud_controller.dart';
+import '../diagnostics/test_log.dart';
 import 'cloud_fallback.dart';
 import 'cloud_page.dart';
 import 'launch_diagnostics.dart';
@@ -40,6 +43,13 @@ class _HomePageState extends State<HomePage> {
     _cloud.start();
     ble.addListener(_onBleChanged);
     _applyDiagnosticStartTab();
+    unawaited(_startTestLog());
+  }
+
+  Future<void> _startTestLog() async {
+    final log = TestLog.instance;
+    await log.ensureLoaded();
+    log.add('session', 'App 启动（前台）');
   }
 
   /// QA aid: lets a launch argument open the cloud tab first so automated

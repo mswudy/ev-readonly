@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../ble/ev_ble_controller.dart';
+import '../diagnostics/test_log.dart';
 import 'ble_widgets.dart';
+import 'test_log_page.dart';
 
 /// Device selection, scanning, controller password and connect/disconnect live
 /// here so the home tab stays a pure data dashboard.
@@ -41,7 +43,7 @@ class _DeviceSettingsPageState extends State<DeviceSettingsPage> {
       appBar: AppBar(title: const Text('设备与设置')),
       body: SafeArea(
         child: AnimatedBuilder(
-          animation: ble,
+          animation: Listenable.merge(<Listenable>[ble, TestLog.instance]),
           builder: (context, _) {
             final theme = Theme.of(context);
             final colors = theme.colorScheme;
@@ -49,6 +51,25 @@ class _DeviceSettingsPageState extends State<DeviceSettingsPage> {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
               children: [
                 _buildDevicesCard(context),
+                const SizedBox(height: 12),
+                Card(
+                  child: ListTile(
+                    leading: Icon(
+                      Icons.fact_check_outlined,
+                      color: colors.primary,
+                    ),
+                    title: const Text('测试记录（诊断）'),
+                    subtitle: Text(
+                      '扫描/选设备/连接错误/读数采样 · 共 ${TestLog.instance.count} 行',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const TestLogPage(),
+                      ),
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 12),
                 Card(
                   child: Padding(
