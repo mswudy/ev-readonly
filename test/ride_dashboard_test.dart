@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:evreadonly/protocol/lingbo_protocol.dart';
 import 'package:evreadonly/protocol/yanyang_protocol.dart';
+import 'package:evreadonly/ui/app_theme.dart';
 import 'package:evreadonly/ui/ride_page.dart';
 
 YanyangBReading _bmsReading() => YanyangBReading(
@@ -38,7 +39,7 @@ LingboRealtimeReading _controllerReading() => LingboRealtimeReading(
 );
 
 Widget _phone(Widget card) => MaterialApp(
-  theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal)),
+  theme: buildAppTheme(Brightness.light),
   home: Scaffold(
     body: ListView(padding: const EdgeInsets.all(16), children: [card]),
   ),
@@ -46,7 +47,7 @@ Widget _phone(Widget card) => MaterialApp(
 
 void main() {
   testWidgets(
-    'BMS dashboard shows live readings and cell chart at phone width',
+    'BMS panel shows live battery metrics and cell chart at phone width',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
@@ -60,28 +61,31 @@ void main() {
       );
       expect(tester.takeException(), isNull);
 
-      expect(find.text('彦阳 BMS'), findsOneWidget);
-      expect(find.text('YY-AE4S-DFE4 · 24 串'), findsOneWidget);
-      expect(find.text('63'), findsOneWidget);
-      expect(find.text('SOC %'), findsOneWidget);
-      expect(find.text('78.88'), findsOneWidget);
-      expect(find.text('0.00 A'), findsOneWidget);
-      expect(find.text('静置'), findsOneWidget);
+      expect(find.text('YY-AE4S-DFE4'), findsOneWidget);
+      expect(find.text('更新 14:04:43'), findsOneWidget);
+      expect(find.text('单体电压'), findsOneWidget);
       expect(find.text('24 串'), findsOneWidget);
       expect(find.textContaining('压差 2 mV'), findsOneWidget);
+      expect(find.text('MOS 温度'), findsOneWidget);
       expect(find.text('18 °C'), findsOneWidget);
-      expect(find.text('35 次'), findsOneWidget);
+      expect(find.text('健康度 SOH'), findsOneWidget);
       expect(find.text('97 %'), findsOneWidget);
-      expect(find.text('78.0 / 78.0'), findsOneWidget);
+      expect(find.text('循环次数'), findsOneWidget);
+      expect(find.text('35 次'), findsOneWidget);
+      expect(find.text('设计 / 剩余容量'), findsOneWidget);
+      expect(find.text('78.0 / 78.0 Ah'), findsOneWidget);
+      expect(find.text('告警字'), findsOneWidget);
       expect(find.text('无'), findsOneWidget);
       expect(find.text('单体电压分布'), findsOneWidget);
       expect(find.text('24 个采样'), findsOneWidget);
       expect(find.text('最低 3.286 V'), findsOneWidget);
       expect(find.text('最高 3.288 V'), findsOneWidget);
+      expect(find.text('静置 · 电流 0.00 A'), findsOneWidget);
+      expect(find.text('B 代只读解析'), findsOneWidget);
     },
   );
 
-  testWidgets('controller dashboard shows RPM and telemetry at phone width', (
+  testWidgets('controller panel shows RPM and telemetry at phone width', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -99,17 +103,23 @@ void main() {
     );
     expect(tester.takeException(), isNull);
 
-    expect(find.text('凌博控制器'), findsOneWidget);
     expect(find.text('LBMC-87078F'), findsOneWidget);
+    expect(find.text('更新 14:04:43'), findsOneWidget);
     expect(find.text('2500'), findsOneWidget);
     expect(find.text('RPM'), findsOneWidget);
-    expect(find.text('仅显示转速（不做时速换算）'), findsOneWidget);
+    expect(find.text('电机转速 · 仅显示转速，不做时速换算'), findsOneWidget);
+    expect(find.text('母线电压'), findsOneWidget);
     expect(find.text('78.50 V'), findsOneWidget);
+    expect(find.text('母线电流'), findsOneWidget);
     expect(find.text('12.30 A'), findsOneWidget);
+    expect(find.text('控制器温度'), findsOneWidget);
     expect(find.text('35 °C'), findsOneWidget);
+    expect(find.text('电机温度'), findsOneWidget);
     expect(find.text('42 °C'), findsOneWidget);
+    expect(find.text('挡位'), findsOneWidget);
     expect(find.text('2'), findsOneWidget);
+    expect(find.text('故障位'), findsOneWidget);
     expect(find.text('无'), findsOneWidget);
-    expect(find.textContaining('更新 14:04:43'), findsOneWidget);
+    expect(find.text('只读查询 0x20 / 0x22 · 未写入任何参数'), findsOneWidget);
   });
 }

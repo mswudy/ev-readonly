@@ -117,9 +117,8 @@ void main() {
     ]) {
       expect(controller, contains(needle), reason: needle);
     }
-    final settings = File('lib/ui/device_settings_page.dart')
-        .readAsStringSync();
-    expect(settings, contains('测试记录（诊断）'));
+    final settings = File('lib/ui/app_settings_page.dart').readAsStringSync();
+    expect(settings, contains("'测试记录'"));
     expect(settings, contains('TestLogPage'));
     final home = File('lib/ui/home_page.dart').readAsStringSync();
     expect(home, contains('TestLog.instance'));

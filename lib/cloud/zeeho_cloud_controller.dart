@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'h5_credentials_extractor.dart';
 import 'zeeho_api.dart';
@@ -15,9 +16,12 @@ import 'zeeho_build_credentials.dart';
 /// - the only write endpoints are SMS code, phone login and the daily sign-in;
 /// - messages are read only (never marked read / deleted);
 /// - no vehicle control, no OTA, no settings writes, no social actions;
-/// - no background polling: data refreshes when the app opens, on manual
-///   refresh and after login. All credentials stay in the iOS Keychain.
-class ZeehoCloudController extends ChangeNotifier {
+/// - optional foreground auto-refresh at a configurable interval and an auto
+///   sign-in switch (both default on), plus refresh on open/resume. There is
+///   still no background polling: iOS only lets the app refresh in the
+///   foreground; the background sign-in task remains best-effort.
+///   All credentials stay in the iOS Keychain.
+class ZeehoCloudController extends ChangeNotifier with WidgetsBindingObserver {
   /// [httpClient] is injectable for tests/offline verification. In production
   /// it is left null and an owned [http.Client] is created on first use.
   ZeehoCloudController({
@@ -50,6 +54,11 @@ class ZeehoCloudController extends ChangeNotifier {
   static const String _kH5AppSecret = 'zeeho_h5_app_secret';
   static const String _kH5UserAgent = 'zeeho_h5_user_agent';
   static const String _kH5ZeehoUserAgent = 'zeeho_h5_zeeho_user_agent';
+  static const String _kAutoSignin = 'zeeho_auto_signin';
+  static const String _kAutoRefreshMin = 'zeeho_auto_refresh_minutes';
+
+  /// Foreground refresh intervals (minutes); `0` means off.
+  static const List<int> autoRefreshOptions = <int>[0, 1, 3, 5, 15];
 
   static const String h5SigninPageUrl =
       'https://h5.zeehoev.com/activity/signin';
@@ -60,6 +69,13 @@ class ZeehoCloudController extends ChangeNotifier {
 
   bool _started = false;
   bool _disposed = false;
+  bool _autoSignin = true;
+  int _autoRefreshMinutes = 5;
+  Timer? _autoRefreshTimer;
+  Future<void>? _settingsReady;
+  bool _lifecycleAttached = false;
+  bool _appInForeground = true;
+  String? _autoSigninDayKey;
 
   String? _appId;
   String? _appSecret;
@@ -168,13 +184,25 @@ class ZeehoCloudController extends ChangeNotifier {
     }
     _applyBuildDefaults();
     _rebuildApi();
+    _attachLifecycleObserver();
     _safeNotify();
     if (isConfigured && isLoggedIn) {
       unawaited(_openAppRefresh());
     }
+    final settings = _loadCloudSettings();
+    _settingsReady = settings;
+    unawaited(
+      settings.then((_) {
+        if (_disposed) return;
+        _syncAutoRefreshTimer();
+        _safeNotify();
+      }),
+    );
   }
 
   Future<void> _openAppRefresh() async {
+    final settings = _settingsReady;
+    if (settings != null) await settings;
     await refreshAll();
     await tryAutoSignIn();
   }
@@ -182,8 +210,113 @@ class ZeehoCloudController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _autoRefreshTimer?.cancel();
+    _autoRefreshTimer = null;
+    if (_lifecycleAttached) {
+      try {
+        WidgetsBinding.instance.removeObserver(this);
+      } catch (_) {}
+      _lifecycleAttached = false;
+    }
     _http?.close();
     super.dispose();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Cloud preferences, foreground auto-refresh and lifecycle
+  // ---------------------------------------------------------------------------
+
+  bool get autoSignin => _autoSignin;
+  int get autoRefreshMinutes => _autoRefreshMinutes;
+  String get autoRefreshLabel =>
+      _autoRefreshMinutes <= 0 ? '关闭' : '每 $_autoRefreshMinutes 分钟';
+
+  /// Test hook: whether the foreground periodic refresh timer is running.
+  @visibleForTesting
+  bool get hasAutoRefreshTimer => _autoRefreshTimer?.isActive ?? false;
+
+  Future<void> _loadCloudSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _autoSignin = prefs.getBool(_kAutoSignin) ?? true;
+      final minutes = prefs.getInt(_kAutoRefreshMin) ?? 5;
+      _autoRefreshMinutes = autoRefreshOptions.contains(minutes) ? minutes : 5;
+    } catch (_) {
+      // Storage unavailable (tests): keep the defaults in memory.
+    }
+  }
+
+  Future<void> setAutoSignin(bool value) async {
+    if (_autoSignin == value) return;
+    _autoSignin = value;
+    _safeNotify();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kAutoSignin, value);
+    } catch (_) {}
+    if (value && isLoggedIn) unawaited(tryAutoSignIn());
+  }
+
+  Future<void> setAutoRefreshMinutes(int minutes) async {
+    if (!autoRefreshOptions.contains(minutes)) return;
+    if (_autoRefreshMinutes == minutes) return;
+    _autoRefreshMinutes = minutes;
+    _syncAutoRefreshTimer();
+    _safeNotify();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_kAutoRefreshMin, minutes);
+    } catch (_) {}
+  }
+
+  void _attachLifecycleObserver() {
+    if (_lifecycleAttached) return;
+    try {
+      WidgetsBinding.instance.addObserver(this);
+      _lifecycleAttached = true;
+    } catch (_) {
+      // No widgets binding (pure background isolate): stay timer-free.
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (_appInForeground) return;
+      _appInForeground = true;
+      _syncAutoRefreshTimer();
+      if (isLoggedIn && !_busy) unawaited(_resumeRefresh());
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _appInForeground = false;
+      _autoRefreshTimer?.cancel();
+      _autoRefreshTimer = null;
+    }
+  }
+
+  void _syncAutoRefreshTimer() {
+    _autoRefreshTimer?.cancel();
+    _autoRefreshTimer = null;
+    if (_disposed || !_appInForeground || !isLoggedIn) return;
+    final minutes = _autoRefreshMinutes;
+    if (minutes <= 0) return;
+    _autoRefreshTimer = Timer.periodic(Duration(minutes: minutes), (_) {
+      if (_disposed || !_appInForeground || !isLoggedIn) return;
+      unawaited(_autoRefreshOnce());
+    });
+  }
+
+  Future<void> _autoRefreshOnce() async {
+    if (_busy) return;
+    await refreshAll();
+    if (_autoSignin) await tryAutoSignIn();
+  }
+
+  Future<void> _resumeRefresh() async {
+    if (_busy) return;
+    await refreshAll();
+    if (_autoSignin) await tryAutoSignIn();
   }
 
   void _safeNotify() {
@@ -447,7 +580,9 @@ class ZeehoCloudController extends ChangeNotifier {
       _userId = session.userId;
       _phone = normalized;
       _autoSigninAttempted = false;
+      _autoSigninDayKey = null;
       await _persistSession();
+      _syncAutoRefreshTimer();
       _notice = '登录成功。';
       return true;
     } on ZeehoException catch (e) {
@@ -466,6 +601,7 @@ class ZeehoCloudController extends ChangeNotifier {
     _clearSessionMemory();
     await _persistSession();
     _notice = '已退出登录，凭据仍保留在本机钥匙串。';
+    _syncAutoRefreshTimer();
     _safeNotify();
   }
 
@@ -496,6 +632,7 @@ class ZeehoCloudController extends ChangeNotifier {
     _error = null;
     _notice = null;
     _autoSigninAttempted = false;
+    _autoSigninDayKey = null;
     _rebuildApi();
   }
 
@@ -689,6 +826,8 @@ class ZeehoCloudController extends ChangeNotifier {
     // Do not keep a rejected token in the Keychain; the next app launch must
     // start from the logged-out state instead of retrying the dead session.
     unawaited(_persistSession());
+    _autoRefreshTimer?.cancel();
+    _autoRefreshTimer = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -721,8 +860,12 @@ class ZeehoCloudController extends ChangeNotifier {
   /// endpoint with the native App credentials; falls back to the H5 sign-in
   /// after extracting H5 credentials from the sign-in page JS at runtime.
   Future<void> tryAutoSignIn() async {
-    if (_autoSigninAttempted || !isLoggedIn) return;
+    if (!_autoSignin || !isLoggedIn) return;
+    final now = DateTime.now();
+    final todayKey = '${now.year}-${now.month}-${now.day}';
+    if (_autoSigninAttempted && _autoSigninDayKey == todayKey) return;
     _autoSigninAttempted = true;
+    _autoSigninDayKey = todayKey;
     await _runSignIn(auto: true);
   }
 

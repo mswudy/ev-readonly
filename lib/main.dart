@@ -6,6 +6,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import 'background/background_tasks.dart';
 import 'ble/ev_ble_controller.dart';
+import 'ui/app_theme.dart';
 import 'ui/home_page.dart';
 
 void main() {
@@ -36,9 +37,10 @@ class EvReadonlyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'EV Readonly',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
-      ),
+      debugShowCheckedModeBanner: false,
+      theme: buildAppTheme(Brightness.light),
+      darkTheme: buildAppTheme(Brightness.dark),
+      themeMode: ThemeMode.system,
       home: HomePage(ble: ble),
     );
   }

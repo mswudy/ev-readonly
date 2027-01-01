@@ -83,6 +83,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   static const String _prefsBmsName = 'bms_remote_name';
   static const String _prefsCtrlId = 'controller_remote_id';
   static const String _prefsCtrlName = 'controller_remote_name';
+  static const String _prefsAutoConnect = 'ble_auto_connect';
   static const String _secureCtrlPassword = 'lingbo_bond_password';
 
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
@@ -90,6 +91,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   bool _started = false;
   bool _disposed = false;
   bool _foreground = true;
+  bool _autoConnect = true;
 
   // Scan state.
   bool _isScanning = false;
@@ -140,6 +142,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   // ---------------------------------------------------------------- getters
 
   bool get isScanning => _isScanning;
+  bool get autoConnect => _autoConnect;
   String? get scanError => _scanError;
   String? get setupError => _setupError;
 
@@ -172,6 +175,40 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     await _loadBindings();
     _notify();
+    if (_autoConnect && (_bmsId != null || _controllerId != null)) {
+      unawaited(_autoConnectOnStart());
+    }
+  }
+
+  /// Remembers whether the app should reconnect the previously selected BLE
+  /// devices automatically when it is launched.
+  Future<void> setAutoConnect(bool value) async {
+    if (_autoConnect == value) return;
+    _autoConnect = value;
+    _log('ble', '自动连接开关：${value ? '开' : '关'}');
+    _notify();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefsAutoConnect, value);
+    } catch (_) {}
+  }
+
+  Future<void> _autoConnectOnStart() async {
+    if (!_autoConnect || _disposed || !_foreground) return;
+    if (_bmsId == null && _controllerId == null) return;
+    _log(
+      'ble',
+      '自动连接已选设备（App 启动）：彦阳=${_bmsName ?? '未选'}；'
+          '控制器=${_controllerName ?? '未选'}',
+    );
+    final ready = await _waitForBluetoothReady();
+    if (!ready) {
+      _log('ble', '自动连接等待蓝牙就绪超时，仍尝试连接');
+    }
+    if (!_autoConnect || _disposed || !_foreground) return;
+    if (!(_bmsWanted || _controllerWanted)) {
+      await connectSelected();
+    }
   }
 
   @override
@@ -238,6 +275,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _bmsName = prefs.getString(_prefsBmsName);
       _controllerId = prefs.getString(_prefsCtrlId);
       _controllerName = prefs.getString(_prefsCtrlName);
+      _autoConnect = prefs.getBool(_prefsAutoConnect) ?? true;
     } catch (_) {
       // Storage not available (e.g. a pure widget test); keep in-memory state.
     }

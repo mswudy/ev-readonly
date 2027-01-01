@@ -69,7 +69,9 @@ void main() {
       messenger.setMockMethodCallHandler(_diagnostics, null);
     });
 
-    testWidgets('launch argument opens the cloud tab on iOS', (tester) async {
+    testWidgets('launch argument opens the settings tab on iOS', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1200, 2600);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -82,10 +84,12 @@ void main() {
 
       await tester.pumpWidget(EvReadonlyApp(ble: EvBleController()));
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('连接极核账号'), findsOneWidget);
+      expect(find.text('扫描附近蓝牙'), findsOneWidget);
+      expect(find.text('自动连接已选设备'), findsOneWidget);
+      expect(find.text('车况'), findsNothing);
     });
 
-    testWidgets('stays on the ride tab without the launch argument', (
+    testWidgets('stays on the dashboard tab without the launch argument', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(1200, 2600);
@@ -101,7 +105,8 @@ void main() {
       await tester.pumpWidget(EvReadonlyApp(ble: EvBleController()));
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('连接极核账号'), findsNothing);
-      expect(find.text('开始骑行采集'), findsOneWidget);
+      expect(find.text('车况'), findsOneWidget);
+      expect(find.text('开始使用'), findsOneWidget);
       expect(find.text('扫描附近蓝牙'), findsNothing);
     });
   });
