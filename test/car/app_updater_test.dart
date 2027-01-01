@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'package:evreadonly/car/app_updater.dart';
+import 'package:evreadonly/diagnostics/test_log.dart';
 
 Map<String, Object> _infoJson({
   int versionCode = 42,
@@ -379,4 +380,30 @@ void main() {
     expect(updater.hasUpdate, isFalse);
     expect(updater.phase, UpdatePhase.upToDate);
   });
+
+  test(
+    'update events are written to the local test diary without the token',
+    () async {
+      await TestLog.instance.clear();
+      addTearDown(() async => TestLog.instance.clear());
+      final client = MockClient(
+        (request) async => _jsonResponse(_infoJson(versionCode: 44)),
+      );
+      final updater = AppUpdater(
+        endpoint: 'https://pc.tajiaozaizai.top/evlogs',
+        token: 'super-secret-token',
+        client: client,
+        versionCodeOverride: 41,
+        versionLabelOverride: '0.9.1+41',
+      );
+      addTearDown(updater.dispose);
+
+      await updater.checkForUpdate(force: true);
+
+      final log = TestLog.instance.allText;
+      expect(log, contains('[update]'));
+      expect(log, contains('发现新版本 0.9.2+44'));
+      expect(log, isNot(contains('super-secret-token')));
+    },
+  );
 }

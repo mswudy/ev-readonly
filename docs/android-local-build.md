@@ -69,7 +69,7 @@ flutter build apk --release --dart-define-from-file=C:/dev/android-keys/diag-upl
 build\app\outputs\flutter-apk\app-release.apk
 ```
 
-当前本地构建（2027-01-01，0.9.1+28，含后胎 110/70-12 → 默认 1402 mm、诊断日志上传到 N1、凌博控制器会话修复、安卓彦阳 BMS 高优先级连接与无响应写、应用内 N1 更新器）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.6MB)`，53,044,634 字节，SHA-256 `ac7b0f60153743c0ee4783c6fd2b1b26f864d25f0f4d85ebea32e5ccf2f3802a`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。已核对编译后的 `libapp.so` 含上传令牌与更新器文案，且 App 的 `DiagnosticUploader` 已通过真实 HTTPS 上传到 N1 并用 `/evlogs/latest` 读回校验。
+当前本地构建（2027-01-01，0.9.1+30，含后胎 110/70-12 → 默认 1402 mm、诊断日志上传到 N1、凌博控制器会话修复、安卓彦阳 BMS 高优先级连接与无响应写、应用内 N1 更新器及更新事件日志）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.6MB)`，53,044,630 字节，SHA-256 `783dfb91e1cab9ca2446a3b68138b9b94929ea24012a70cf6b4eb6c567fd2a10`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。已核对编译后的 `libapp.so` 含上传令牌与更新器文案，且 App 的 `DiagnosticUploader` 已通过真实 HTTPS 上传到 N1 并用 `/evlogs/latest` 读回校验。
 
 ### BLE 连接修复记录（2027-01-01 真机日志定位）
 
@@ -135,9 +135,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\上汤芥菜\Do
   -Notes "1. ... 2. ..."
 ```
 
-- 引导下载（仅用于还没装更新器的旧包，如 0.9.1+26）：N1 `/etc/evlogs/bootstrap-key` 是一个随机 32 字符的下载能力密钥，`GET /evlogs/app/b/<key>` 无需 Bearer 即可下载当前发布的 APK（只返回 APK，不开放日志）；本机密钥在 `C:\dev\android-keys\ev-bootstrap-key.txt`，完整链接在 `.tools/ev-bootstrap-url.txt`。手机浏览器打开即可下载安装一次，装上 0.9.1+28 后就由应用内更新接管。
+- 引导下载（仅用于还没装更新器的旧包，如 0.9.1+26）：N1 `/etc/evlogs/bootstrap-key` 是一个随机 32 字符的下载能力密钥，`GET /evlogs/app/b/<key>` 无需 Bearer 即可下载当前发布的 APK（只返回 APK，不开放日志）；本机密钥在 `C:\dev\android-keys\ev-bootstrap-key.txt`。手机浏览器打开 `https://pc.tajiaozaizai.top/evlogs/app/b/<key>` 即可下载安装一次，装上 0.9.1+28 后就由应用内更新接管。验证完成后已执行 `rm /etc/evlogs/bootstrap-key` 关闭该入口；以后需要引导新设备时再把本机密钥 `scp` 回该路径（属主 root:evlogs，0640）即可。
 - 注意：只有已安装 **0.9.1+28 或更高**的包才带更新器，所以 +28 用 adb 或上述引导链接安装一次；之后的新版本都可以通过 N1 更新。手机在家用 Wi-Fi 下无法解析 `pc.tajiaozaizai.top`（日志上传也有同样限制），检查更新/下载请用移动数据；在外面测试时不受影响。
-- 发布历史：0.9.1+28 是第一个带更新器的版本，已发布到 N1。
+- 发布历史与真机状态：0.9.1+28 是第一个带更新器的版本，已通过 adb 装到手机（versionCode 28 校验通过、无崩溃）；设置页「应用更新」已显示，应用内检查在手机家宽 Wi-Fi 下正确报告“检查更新失败：网络或服务器不可用”（该 Wi-Fi 的 DNS 无法解析域名；PC 能解析是因为走了 223.5.5.5 等 DNS，手机用的是路由器 DNS）。随后发布过的 +29（仅版本号 +1 的验证包）已被 +30 取代；当前 N1 最新版是 **0.9.1+30**（与 +28 功能相同，另加更新事件写入测试记录：检查/下载校验/调起安装器的结果都会进 `[update]` 日志并随自动上传到 N1）。手机端 OTA 的下载与系统安装尚未走完（测试时临时关闭手机 Wi-Fi 后蜂窝室内无服务）；下次在外面有移动数据时，打开 App 应看到“发现新版本 0.9.1+30”，点“去更新”/进入设置“应用更新”→“下载并安装”→允许安装未知应用→系统确认安装，即可完成端到端验证。
 
 ## 安装到已连接的安卓手机
 

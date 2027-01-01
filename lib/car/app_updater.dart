@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../diagnostics/test_log.dart';
 import 'diagnostic_uploader.dart';
 
 /// State of the in-app N1 updater.
@@ -186,6 +187,7 @@ class AppUpdater extends ChangeNotifier {
       }
     }
     if (_disposed) return;
+    _log('更新器就绪：当前 $currentVersionLabel，更新源 ${Uri.parse(latestUrl).host}');
     _status = '等待检查更新';
     _notify();
     _initialTimer = Timer(initialDelay, () {
@@ -216,6 +218,7 @@ class AppUpdater extends ChangeNotifier {
       return;
     }
     _lastCheckedAt = now;
+    _log('检查更新（当前 $currentVersionLabel）');
     _phase = UpdatePhase.checking;
     _status = '正在检查更新…';
     _notify();
@@ -234,12 +237,14 @@ class AppUpdater extends ChangeNotifier {
         _phase = UpdatePhase.upToDate;
         _info = null;
         _status = '已是最新版本（$currentVersionLabel）';
+        _log('检查更新：服务器尚未发布任何版本');
         _notify();
         return;
       }
       if (response.statusCode != 200) {
         _phase = UpdatePhase.error;
         _status = '检查更新失败：HTTP ${response.statusCode}';
+        _log('检查更新失败：HTTP ${response.statusCode}');
         _notify();
         return;
       }
@@ -248,6 +253,7 @@ class AppUpdater extends ChangeNotifier {
       if (info == null) {
         _phase = UpdatePhase.error;
         _status = '检查更新失败：服务器返回的版本信息无效';
+        _log('检查更新失败：版本信息无效');
         _notify();
         return;
       }
@@ -255,16 +261,20 @@ class AppUpdater extends ChangeNotifier {
       if (info.versionCode > _currentVersionCode) {
         _phase = UpdatePhase.available;
         _status = '发现新版本 ${info.label}';
+        _log('检查更新：发现新版本 ${info.label}（${info.size} 字节）');
       } else {
         _phase = UpdatePhase.upToDate;
         _status = '已是最新版本（$currentVersionLabel）';
+        _log('检查更新：已是最新版本（服务器 ${info.label}）');
       }
     } on TimeoutException {
       _phase = UpdatePhase.error;
       _status = '检查更新失败：超时';
+      _log('检查更新失败：超时');
     } catch (_) {
       _phase = UpdatePhase.error;
       _status = '检查更新失败：网络或服务器不可用';
+      _log('检查更新失败：网络或服务器不可用');
     }
     _notify();
   }
@@ -291,6 +301,9 @@ class AppUpdater extends ChangeNotifier {
     _progress = 0;
     _needsInstallPermission = false;
     _status = '正在下载 ${info.label}…';
+    _log(
+      '开始下载更新 ${info.label}（${(info.size / 1048576).toStringAsFixed(1)} MB，SHA-256 已发布）',
+    );
     _notify();
     File? target;
     IOSink? sink;
@@ -364,6 +377,10 @@ class AppUpdater extends ChangeNotifier {
         _phase = UpdatePhase.error;
         _progress = 0;
         _status = '下载校验失败（文件不完整或被篡改），请重试';
+        _log(
+          '下载校验失败：收到 $received/${info.size} 字节，'
+          'SHA-256 ${actual == info.sha256 ? '一致' : '不一致'}',
+        );
         _notify();
         return;
       }
@@ -371,9 +388,10 @@ class AppUpdater extends ChangeNotifier {
       _phase = UpdatePhase.downloaded;
       _progress = 1;
       _status = '下载完成，等待安装';
+      _log('下载完成并校验通过：${info.label}（$received 字节）');
       _notify();
       await _installDownloaded();
-    } catch (_) {
+    } catch (e) {
       try {
         await sink?.close();
       } catch (_) {}
@@ -382,6 +400,7 @@ class AppUpdater extends ChangeNotifier {
       _progress = 0;
       _phase = UpdatePhase.error;
       _status = '下载失败：网络或服务器不可用';
+      _log('下载失败：${e.runtimeType}');
       _notify();
     }
   }
@@ -406,6 +425,7 @@ class AppUpdater extends ChangeNotifier {
       result = 'channel_error';
     }
     if (_disposed) return;
+    _log('调起系统安装器：$result（${_info?.label ?? '未知版本'}）');
     switch (result) {
       case 'started':
         _phase = UpdatePhase.downloaded;
@@ -477,6 +497,17 @@ class AppUpdater extends ChangeNotifier {
 
   void _notify() {
     if (!_disposed) notifyListeners();
+  }
+
+  /// Update events go into the same local test diary as BLE logs, so a failed
+  /// remote update can be diagnosed from the log uploaded to N1. The bearer
+  /// token is never written here.
+  void _log(String message) {
+    try {
+      TestLog.instance.add('update', message);
+    } catch (_) {
+      // Logging must never break the update flow.
+    }
   }
 
   @override
