@@ -294,7 +294,8 @@ void main() {
       expect(controller.pointsTasks.single.name, '每日首次发帖');
       expect(controller.profile!.nickname, 'Tester');
       expect(controller.rideSummary!.todayMileageKm, 12.5);
-      expect(controller.monthRide!.totalMileageKm, 123.4);
+      expect(controller.monthRide!.totalMileageKm, 12.5);
+      expect(controller.monthRide!.totalDurationMinutes, 30);
       expect(controller.monthRide!.days.single.date, '2026.10.01');
       expect(controller.widgets!.socPercent, 69);
       expect(controller.widgets!.voltageVolts, 79.1);
@@ -370,6 +371,40 @@ void main() {
     expect(cloud.sectionErrors.containsKey('tires'), isFalse);
     expect(cloud.unreadCount, 2);
     expect(cloud.totalPoints, 120);
+    expect(cloud.monthRide, isNotNull);
+  });
+
+  test('a failing message list or points task list does not hide counts already fetched', () async {
+    FlutterSecureStorage.setMockInitialValues(<String, String>{
+      _kAppId: testAppId,
+      _kAppSecret: testAppSecret,
+      _kBasic: testBasic,
+      _kToken: accessToken,
+      _kUserId: 'U42',
+    });
+    final captured = <http.Request>[];
+    final cloud = ZeehoCloudController(
+      httpClient: _gateway(
+        captured: captured,
+        homeData: _defaultHomeData,
+        failSuffixes: <String>{'/app/Message/list_v2', '/integral/getByUserId'},
+      ),
+    );
+    addTearDown(cloud.dispose);
+
+    await cloud.start();
+    for (var i = 0; i < 300 && cloud.isBusy; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(cloud.unreadCount, 2);
+    expect(cloud.totalPoints, 120);
+    expect(cloud.sectionErrors.containsKey('messageList'), isTrue);
+    expect(cloud.sectionErrors.containsKey('messages'), isFalse);
+    expect(cloud.sectionErrors.containsKey('pointsTasks'), isTrue);
+    expect(cloud.sectionErrors.containsKey('points'), isFalse);
+    expect(cloud.profile, isNotNull);
     expect(cloud.monthRide, isNotNull);
   });
 

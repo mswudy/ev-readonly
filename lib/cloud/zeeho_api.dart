@@ -629,7 +629,9 @@ class ZeehoApi {
         pageSize: pageSize,
       );
     } on FormatException {
-      throw const ZeehoFormatException('消息列表数据无法解析。');
+      throw ZeehoFormatException(
+        '消息列表数据无法解析（${_payloadShape(envelope.data)}）。',
+      );
     }
   }
 
@@ -901,6 +903,20 @@ class ZeehoApi {
   }
 
   String _twoDigits(int value) => value.toString().padLeft(2, '0');
+
+  /// Describes only the *shape* of an unusable payload (field names, never
+  /// values) so a format error stays diagnosable without leaking content.
+  String _payloadShape(Object? data) {
+    if (data == null) return '空';
+    if (data is List) return '列表(${data.length})';
+    final map = ZeehoParse.toMap(data);
+    if (map != null) {
+      if (map.isEmpty) return '空对象';
+      final keys = map.keys.take(6).join(', ');
+      return '对象字段[$keys]';
+    }
+    return data.runtimeType.toString();
+  }
 
   Map<String, dynamic> _requireMap(Object? data) {
     final map = ZeehoParse.toMap(data);

@@ -17,11 +17,54 @@ class ScannedDevice {
     required this.id,
     required this.name,
     required this.rssi,
+    this.services = const <String>[],
   });
 
   final String id;
   final String name;
   final int rssi;
+
+  /// Short advertised service UUIDs (e.g. `FFF0`), sorted and de-duplicated.
+  final List<String> services;
+}
+
+/// Placeholder name used until a scan result carries a real name.
+const String unnamedDeviceName = '未命名设备';
+
+/// Maps one platform scan result to a list entry.
+///
+/// Advertisements may alternate between packets with and without a local
+/// name; once a name has been seen it is kept for this scan instead of being
+/// overwritten by a later nameless packet (which used to turn the controller
+/// into "未命名设备" intermittently).
+ScannedDevice scannedDeviceFromResult(
+  ScanResult result, {
+  ScannedDevice? previous,
+}) {
+  final advName = result.advertisementData.advName.trim();
+  final platformName = result.device.platformName.trim();
+  final previousName = previous?.name;
+  final name = advName.isNotEmpty
+      ? advName
+      : platformName.isNotEmpty
+      ? platformName
+      : (previousName != null &&
+            previousName.isNotEmpty &&
+            previousName != unnamedDeviceName)
+      ? previousName
+      : unnamedDeviceName;
+  final services =
+      result.advertisementData.serviceUuids
+          .map((guid) => guid.str.toUpperCase())
+          .toSet()
+          .toList()
+        ..sort();
+  return ScannedDevice(
+    id: result.device.remoteId.str,
+    name: name,
+    rssi: result.rssi,
+    services: List<String>.unmodifiable(services),
+  );
 }
 
 class _PendingBms {
@@ -242,14 +285,14 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
 
     try {
       await FlutterBluePlus.startScan(
-        timeout: const Duration(seconds: 10),
+        timeout: const Duration(seconds: 15),
         continuousUpdates: true,
         androidUsesFineLocation: false,
       );
       await FlutterBluePlus.isScanning
           .where((value) => value == false)
           .first
-          .timeout(const Duration(seconds: 14));
+          .timeout(const Duration(seconds: 19));
     } catch (e) {
       _scanError = '扫描失败：${_friendlyError(e)}';
     } finally {
@@ -274,22 +317,25 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     var changed = false;
     for (final r in results) {
       final id = r.device.remoteId.str;
-      final advName = r.advertisementData.advName.trim();
-      final platformName = r.device.platformName.trim();
-      final name = advName.isNotEmpty
-          ? advName
-          : platformName.isNotEmpty
-          ? platformName
-          : '未命名设备';
       final previous = _scanMap[id];
+      final next = scannedDeviceFromResult(r, previous: previous);
       if (previous == null ||
-          previous.name != name ||
-          previous.rssi != r.rssi) {
-        _scanMap[id] = ScannedDevice(id: id, name: name, rssi: r.rssi);
+          previous.name != next.name ||
+          previous.rssi != next.rssi ||
+          !_sameStrings(previous.services, next.services)) {
+        _scanMap[id] = next;
         changed = true;
       }
     }
     if (changed) _notify();
+  }
+
+  static bool _sameStrings(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   // --------------------------------------------------------- device choice

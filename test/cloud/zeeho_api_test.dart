@@ -1661,7 +1661,6 @@ void main() {
       expect(summary.todayDurationMinutes, 30);
       expect(summary.lastRideMileageKm, 3);
       expect(summary.lastRideDurationMinutes, 15);
-      expect(summary.monthMileageKm, 400);
       expect(captured.single.method, 'GET');
       expect(
         captured.single.url.toString(),
@@ -1690,7 +1689,7 @@ void main() {
       expect(error, isA<ZeehoFormatException>());
     });
 
-    test('myRideInfo uses month=YYYY.MM and parses rideRecordList', () async {
+    test('myRideInfo uses month=YYYY.MM; monthly totals come from daily rows, not all-time totals', () async {
       final captured = <CapturedRequest>[];
       final api = makeApi(
         mockClient(
@@ -1727,8 +1726,10 @@ void main() {
         '$gateway${appPath}myRideInfo?month=2026.10&vinNo=$testVin',
       );
       expectAppSigned(captured.single);
-      expect(month.totalMileageKm, 123.4);
-      expect(month.totalDurationMinutes, 300);
+      // 123.4 / 300 are the vehicle's all-time totals and must not be shown
+      // as this month's totals.
+      expect(month.totalMileageKm, 12.5);
+      expect(month.totalDurationMinutes, 30);
       expect(month.days, hasLength(2));
       final first = month.days.first;
       expect(first.date, '2026.10.01');

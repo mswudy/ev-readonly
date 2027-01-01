@@ -201,7 +201,9 @@ class _RidePageState extends State<RidePage> {
                   dense: true,
                   title: Text(device.name),
                   subtitle: Text(
-                    'RSSI ${device.rssi} dBm · ${_shortId(device.id)}',
+                    'RSSI ${device.rssi} dBm'
+                    '${device.services.isEmpty ? '' : ' · 服务 ${device.services.take(3).join('/')}'}'
+                    ' · ${_shortId(device.id)}',
                   ),
                   trailing: PopupMenuButton<String>(
                     tooltip: '选择角色',
@@ -221,6 +223,16 @@ class _RidePageState extends State<RidePage> {
                     ],
                   ),
                 ),
+            ],
+            if (ble.isScanning || results.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '找不到凌博？先彻底退出官方凌博 App（避免它占用连接），点亮车辆仪表后再扫描；'
+                '控制器可能排在下方或显示为“未命名设备”，可按 FFF0 服务线索点右侧 ⋯ 设为凌博控制器。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
             ],
             const SizedBox(height: 12),
             TextField(

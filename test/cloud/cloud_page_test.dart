@@ -102,16 +102,34 @@ MockClient _gateway(List<http.Request> captured) {
     }
     if (path.endsWith('/homeRideInfo')) {
       return okResponse(<String, Object?>{
-        'rideMileageDay': '12.5',
-        'ridingTimeDayUnitMinute': 30,
-        'rideMileageTotal': 400,
+        'rideMileageDay': 0,
+        'lastRideMileage': 0.6,
+        'lastRidingTimeUnitMinute': 4,
+        'rideMileageTotal': 6889.1,
       });
     }
     if (path.endsWith('/myRideInfo')) {
+      final now = DateTime.now();
+      String dateText(DateTime d) =>
+          '${d.year}.${d.month.toString().padLeft(2, '0')}.'
+          '${d.day.toString().padLeft(2, '0')}';
       return okResponse(<String, Object?>{
-        'rideMileageTotal': 123.4,
-        'ridingTimeTotalUnitMinute': 300,
-        'rideRecordList': <Object?>[],
+        // All-time totals; they must never be displayed as this month's.
+        'rideMileageTotal': 6889.1,
+        'ridingTimeTotalUnitMinute': 9999,
+        'rideRecordList': <Object?>[
+          <String, Object?>{
+            'date': dateText(now.subtract(const Duration(days: 1))),
+            'rideMileage': '10',
+            'ridingTimeDayUnitMinute': 15,
+          },
+          <String, Object?>{
+            'date': dateText(now),
+            'rideMileage': '0.6',
+            'ridingTimeDayUnitMinute': 4,
+            'maxSpeed': '25',
+          },
+        ],
       });
     }
     return http.Response(
@@ -189,6 +207,17 @@ void main() {
       expect(find.text('2.2 bar'), findsOneWidget);
       expect(find.text('31.5 °C'), findsOneWidget);
       expect(find.text('未绑定'), findsOneWidget);
+
+      // Rides: today's row comes from myRideInfo's daily records (0.6 km /
+      // 4 min), not from the stale home summary (0 km) or the last-ride
+      // duration fallback. Month totals sum the two daily rows (10.6 km /
+      // 19 min) and never reuse the all-time totals (6889.1 km / 9999 min).
+      expect(find.text('0.6 km'), findsNWidgets(2));
+      expect(find.text('4 分钟'), findsNWidgets(2));
+      expect(find.text('10.6 km'), findsOneWidget);
+      expect(find.text('19 分钟'), findsOneWidget);
+      expect(find.text('6889.1 km'), findsNothing);
+      expect(find.text('6889.1'), findsNothing);
 
       // The raw viewer header reflects the merged sources, while sensitive
       // keys (home encryptInfo, VIN-like keys) stay filtered out.

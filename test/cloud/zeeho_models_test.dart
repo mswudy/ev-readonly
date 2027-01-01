@@ -791,6 +791,49 @@ void main() {
         throwsFormatException,
       );
     });
+
+    test('finds the item list in a nested wrapper or a JSON array text', () {
+      final nested = ZeehoMessagePage.fromData(
+        <String, Object?>{
+          'page': <String, Object?>{
+            'messageVoList': <Object?>[
+              <String, Object?>{
+                'msgId': 'm1',
+                'msgTitle': '公告',
+                'msgContent': '内容',
+              },
+            ],
+            'total': 1,
+          },
+        },
+        page: 1,
+        pageSize: 20,
+      );
+      expect(nested.items.single.title, '公告');
+      expect(nested.items.single.content, '内容');
+
+      final jsonArray = ZeehoMessagePage.fromData(
+        jsonEncode(<Object?>[
+          <String, Object?>{'id': 'm2', 'messageTitle': '标题'},
+        ]),
+        page: 1,
+        pageSize: 20,
+      );
+      expect(jsonArray.items.single.id, 'm2');
+    });
+
+    test(
+      'a pagination object declaring total 0 without rows is an empty page',
+      () {
+        final page = ZeehoMessagePage.fromData(
+          <String, Object?>{'total': 0, 'pageNum': 1, 'pageSize': 20},
+          page: 1,
+          pageSize: 20,
+        );
+        expect(page.items, isEmpty);
+        expect(page.hasMore, isFalse);
+      },
+    );
   });
 
   group('ZeehoPointsTask', () {
@@ -837,6 +880,34 @@ void main() {
         );
       },
     );
+
+    test('listFromData accepts JSON array text, nested wrappers and code-keyed maps', () {
+      final fromArray = ZeehoPointsTask.listFromData(
+        jsonEncode(<Object?>[
+          <String, Object?>{'name': 'A', 'integral': 2},
+        ]),
+      );
+      expect(fromArray.single.name, 'A');
+      final nested = ZeehoPointsTask.listFromData(<String, Object?>{
+        'result': <String, Object?>{
+          'integralRuleList': <Object?>[
+            <String, Object?>{'remark': 'B'},
+          ],
+        },
+      });
+      expect(nested.single.name, 'B');
+      final keyed = ZeehoPointsTask.listFromData(<String, Object?>{
+        'sign': <String, Object?>{'remark': '签到', 'integralNumber': 5},
+        'share': <String, Object?>{'remark': '分享', 'integralNumber': 2},
+      });
+      expect(keyed.map((t) => t.code), <String>['sign', 'share']);
+      expect(keyed.first.name, '签到');
+      expect(keyed.first.rewardPoints, 5);
+      expect(
+        ZeehoPointsTask.listFromData(<String, Object?>{'total': 0}),
+        isEmpty,
+      );
+    });
   });
 
   group('ZeehoProfile', () {
@@ -875,20 +946,16 @@ void main() {
       expect(summary.todayDurationMinutes, 30);
       expect(summary.lastRideMileageKm, 3);
       expect(summary.lastRideDurationMinutes, 15);
-      expect(summary.monthMileageKm, 400);
     });
 
-    test(
-      'summary falls back to lastRidingTimeUnitMinute for today duration',
-      () {
-        final summary = ZeehoRideSummary.fromMap(<String, Object?>{
-          'lastRidingTimeUnitMinute': 20,
-        });
-        expect(summary.todayDurationMinutes, 20);
-        expect(summary.lastRideDurationMinutes, 20);
-        expect(summary.todayMileageKm, isNull);
-      },
-    );
+    test('last ride duration never masquerades as today duration', () {
+      final summary = ZeehoRideSummary.fromMap(<String, Object?>{
+        'lastRidingTimeUnitMinute': 20,
+      });
+      expect(summary.todayDurationMinutes, isNull);
+      expect(summary.lastRideDurationMinutes, 20);
+      expect(summary.todayMileageKm, isNull);
+    });
 
     test('negative or junk ride numbers become null', () {
       final summary = ZeehoRideSummary.fromMap(<String, Object?>{
@@ -899,35 +966,59 @@ void main() {
       expect(summary.todayDurationMinutes, isNull);
     });
 
-    test('month ride parses rideRecordList daily rows', () {
+    test(
+      'month ride parses daily rows and sums them instead of all-time totals',
+      () {
+        final month = ZeehoMonthRide.fromMap(<String, Object?>{
+          'rideMileageTotal': '123.4',
+          'ridingTimeTotalUnitMinute': 300,
+          'rideRecordList': <Object?>[
+            <String, Object?>{
+              'date': '2026.10.01',
+              'rideMileage': '12.5',
+              'ridingTimeDayUnitMinute': 30,
+              'maxSpeed': 45,
+              'avgSpeed': '30.5',
+            },
+            'not a map',
+          ],
+        });
+        // rideMileageTotal / ridingTimeTotalUnitMinute are all-time vehicle
+        // totals (they match the odometer), not this month's totals.
+        expect(month.totalMileageKm, 12.5);
+        expect(month.totalDurationMinutes, 30);
+        expect(month.days, hasLength(1));
+        final day = month.days.single;
+        expect(day.date, '2026.10.01');
+        expect(day.day, DateTime(2026, 10, 1));
+        expect(day.mileageKm, 12.5);
+        expect(day.durationMinutes, 30);
+        expect(day.maxSpeedKmh, 45);
+        expect(day.avgSpeedKmh, 30.5);
+      },
+    );
+
+    test('explicit month totals win over summing daily rows', () {
       final month = ZeehoMonthRide.fromMap(<String, Object?>{
-        'rideMileageTotal': '123.4',
-        'ridingTimeTotalUnitMinute': 300,
+        'rideMileageMonth': '88.8',
+        'ridingTimeMonthUnitMinute': 120,
         'rideRecordList': <Object?>[
           <String, Object?>{
             'date': '2026.10.01',
             'rideMileage': '12.5',
             'ridingTimeDayUnitMinute': 30,
-            'maxSpeed': 45,
-            'avgSpeed': '30.5',
           },
-          'not a map',
         ],
       });
-      expect(month.totalMileageKm, 123.4);
-      expect(month.totalDurationMinutes, 300);
-      expect(month.days, hasLength(1));
-      final day = month.days.single;
-      expect(day.date, '2026.10.01');
-      expect(day.day, DateTime(2026, 10, 1));
-      expect(day.mileageKm, 12.5);
-      expect(day.durationMinutes, 30);
-      expect(day.maxSpeedKmh, 45);
-      expect(day.avgSpeedKmh, 30.5);
+      expect(month.totalMileageKm, 88.8);
+      expect(month.totalDurationMinutes, 120);
     });
 
     test('month ride without a record list has no days', () {
-      final month = ZeehoMonthRide.fromMap(const <String, dynamic>{});
+      final month = ZeehoMonthRide.fromMap(const <String, dynamic>{
+        'rideMileageTotal': '6889.1',
+        'ridingTimeTotalUnitMinute': 9999,
+      });
       expect(month.days, isEmpty);
       expect(month.totalMileageKm, isNull);
       expect(month.totalDurationMinutes, isNull);

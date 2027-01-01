@@ -145,17 +145,81 @@ abstract final class ZeehoParse {
 
   /// Keeps only the map elements of a JSON list.
   static List<Map<String, dynamic>> toMapList(Object? value) {
-    if (value is! List) {
-      return const [];
-    }
+    final list = value is List ? value : tryDecodeJsonList(value);
+    if (list == null) return const [];
     final result = <Map<String, dynamic>>[];
-    for (final item in value) {
+    for (final item in list) {
       final map = toMap(item);
       if (map != null) {
         result.add(map);
       }
     }
     return result;
+  }
+
+  /// Returns [value] when it is a JSON list, or decodes a JSON array text.
+  /// Anything else (including a JSON object text) yields `null`.
+  static List<Object?>? tryDecodeJsonList(Object? value) {
+    if (value is List) return value.cast<Object?>();
+    if (value is! String) return null;
+    final text = value.trim();
+    if (!(text.startsWith('[') && text.endsWith(']'))) return null;
+    try {
+      final decoded = jsonDecode(text);
+      return decoded is List ? decoded.cast<Object?>() : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Finds the first list of objects inside [value], looking through JSON
+  /// array/object texts and nested wrapper objects (up to [maxDepth] levels).
+  ///
+  /// Some cloud endpoints change their wrapper field names between app
+  /// versions (`list`/`records`/`vos`/...). This fallback keeps those
+  /// responses readable without inventing a fixed schema. A non-empty list of
+  /// objects wins over an empty list; `null` means no list was found.
+  static List<Object?>? findObjectList(Object? value, {int maxDepth = 3}) {
+    List<Object?>? emptyCandidate;
+
+    List<Object?>? search(Object? node, int depth) {
+      if (node == null || depth > maxDepth) return null;
+      if (node is String) {
+        final text = node.trim();
+        if (!((text.startsWith('[') && text.endsWith(']')) ||
+            (text.startsWith('{') && text.endsWith('}')))) {
+          return null;
+        }
+        try {
+          node = jsonDecode(text);
+        } on FormatException {
+          return null;
+        }
+      }
+      if (node is List) {
+        if (node.any((item) => item is Map)) return node.cast<Object?>();
+        if (node.isEmpty) emptyCandidate ??= node.cast<Object?>();
+        return null;
+      }
+      if (node is Map) {
+        for (final item in node.values) {
+          if (item is List && item.any((e) => e is Map)) {
+            return item.cast<Object?>();
+          }
+        }
+        for (final item in node.values) {
+          if (item is List && item.isEmpty) {
+            emptyCandidate ??= item.cast<Object?>();
+          } else if (item is Map || item is String) {
+            final found = search(item, depth + 1);
+            if (found != null) return found;
+          }
+        }
+      }
+      return null;
+    }
+
+    return search(value, 0) ?? emptyCandidate;
   }
 
   /// Parses epoch milliseconds/seconds, ISO-like text or `yyyy.MM.dd` dates.
@@ -380,25 +444,6 @@ Object? _firstPresent(Map<String, dynamic> map, List<String> keys) {
     }
   }
   return null;
-}
-
-List<Map<String, dynamic>> _listFromWrapped(
-  Object? data,
-  List<String> wrapperKeys,
-) {
-  if (data is List) {
-    return ZeehoParse.toMapList(data);
-  }
-  final map = ZeehoParse.toMap(data);
-  if (map != null) {
-    for (final key in wrapperKeys) {
-      final value = map[key];
-      if (value is List) {
-        return ZeehoParse.toMapList(value);
-      }
-    }
-  }
-  throw const FormatException('expected a list or an object holding a list');
 }
 
 /// One entry of `vehicle/list`.
@@ -1063,8 +1108,10 @@ class ZeehoMessagePage {
     this.raw,
   });
 
-  /// Parses the `data` field: either a list or a paged object with one of the
-  /// usual list keys. Throws [FormatException] for any other shape.
+  /// Parses the `data` field: a list, a JSON array text, or a paged object
+  /// holding the items under a common key (or a nested wrapper). Throws
+  /// [FormatException] when no item list can be found and the object does not
+  /// declare a zero total.
   factory ZeehoMessagePage.fromData(
     Object? data, {
     required int page,
@@ -1077,9 +1124,10 @@ class ZeehoMessagePage {
         pageSize: pageSize,
       );
     }
-    if (data is List) {
+    final listText = ZeehoParse.tryDecodeJsonList(data);
+    if (listText != null) {
       return ZeehoMessagePage(
-        items: ZeehoParse.toMapList(data)
+        items: ZeehoParse.toMapList(listText)
             .map(ZeehoMessage.fromMap)
             .toList(growable: false),
         page: page,
@@ -1106,17 +1154,13 @@ class ZeehoMessagePage {
       'messageVoList',
     ]) {
       final value = map[key];
-      if (value is List) {
-        rawItems = value;
+      final list = ZeehoParse.tryDecodeJsonList(value);
+      if (list != null) {
+        rawItems = list;
         break;
       }
     }
-    if (rawItems == null) {
-      throw const FormatException('message list object has no list field');
-    }
-    final items = ZeehoParse.toMapList(rawItems)
-        .map(ZeehoMessage.fromMap)
-        .toList(growable: false);
+    rawItems ??= ZeehoParse.findObjectList(map);
     final total = _pick<int>(map, const [
       'total',
       'totalCount',
@@ -1125,6 +1169,16 @@ class ZeehoMessagePage {
       'totalSize',
       'totalElements',
     ], ZeehoParse.toInt);
+    if (rawItems == null) {
+      if (total == 0) {
+        rawItems = const <Object?>[];
+      } else {
+        throw const FormatException('message list object has no list field');
+      }
+    }
+    final items = ZeehoParse.toMapList(rawItems)
+        .map(ZeehoMessage.fromMap)
+        .toList(growable: false);
     bool? hasMore = _pick<bool>(map, const [
       'hasMore',
       'hasNext',
@@ -1212,10 +1266,23 @@ class ZeehoPointsTask {
     );
   }
 
-  /// Parses the `data` of `integral/getByUserId`: a list, or an object holding
-  /// a list under one of the usual keys.
+  /// Parses the `data` of `integral/getByUserId`: a list, a JSON array text,
+  /// an object holding a list under one of the usual keys (or a nested
+  /// wrapper), or a map of task objects keyed by task code.
   static List<ZeehoPointsTask> listFromData(Object? data) {
-    return _listFromWrapped(data, const [
+    List<ZeehoPointsTask> parse(Object? value) =>
+        ZeehoParse.toMapList(value)
+            .map(ZeehoPointsTask.fromMap)
+            .toList(growable: false);
+    final listText = ZeehoParse.tryDecodeJsonList(data);
+    if (listText != null) return parse(listText);
+    final map = ZeehoParse.toMap(data);
+    if (map == null) {
+      throw const FormatException(
+        'expected a list or an object holding a list',
+      );
+    }
+    for (final key in const [
       'list',
       'records',
       'rows',
@@ -1226,7 +1293,33 @@ class ZeehoPointsTask {
       'ruleList',
       'items',
       'data',
-    ]).map(ZeehoPointsTask.fromMap).toList(growable: false);
+    ]) {
+      final list = ZeehoParse.tryDecodeJsonList(map[key]);
+      if (list != null) return parse(list);
+    }
+    // A nested wrapper (e.g. `{result: {integralRuleList: [...]}}`) must be
+    // unwrapped before the "map of tasks keyed by code" fallback below.
+    final found = ZeehoParse.findObjectList(map);
+    if (found != null) return parse(found);
+    if (map.isNotEmpty && map.values.every((value) => value is Map)) {
+      final tasks = <ZeehoPointsTask>[];
+      map.forEach((key, value) {
+        final task = ZeehoParse.toMap(value);
+        if (task != null) {
+          tasks.add(
+            ZeehoPointsTask.fromMap(<String, dynamic>{'code': key, ...task}),
+          );
+        }
+      });
+      return tasks;
+    }
+    final total = _pick<int>(map, const [
+      'total',
+      'totalCount',
+      'totalNum',
+    ], ZeehoParse.toInt);
+    if (total == 0) return const <ZeehoPointsTask>[];
+    throw const FormatException('expected a list or an object holding a list');
   }
 
   final String? code;
@@ -1303,7 +1396,6 @@ class ZeehoRideSummary {
     this.todayDurationMinutes,
     this.lastRideMileageKm,
     this.lastRideDurationMinutes,
-    this.monthMileageKm,
     this.raw = const <String, dynamic>{},
   });
 
@@ -1318,7 +1410,6 @@ class ZeehoRideSummary {
       todayDurationMinutes: _pickNumber(map, const [
         'ridingTimeDayUnitMinute',
         'todayRidingTime',
-        'lastRidingTimeUnitMinute',
         'todayDurationMinutes',
         'todayDuration',
       ], min: 0),
@@ -1332,11 +1423,6 @@ class ZeehoRideSummary {
         'lastRideDuration',
         'lastRidingTime',
       ], min: 0),
-      monthMileageKm: _pickNumber(map, const [
-        'rideMileageMonth',
-        'monthMileage',
-        'rideMileageTotal',
-      ], min: 0),
       raw: map,
     );
   }
@@ -1345,7 +1431,6 @@ class ZeehoRideSummary {
   final double? todayDurationMinutes;
   final double? lastRideMileageKm;
   final double? lastRideDurationMinutes;
-  final double? monthMileageKm;
   final Map<String, dynamic> raw;
 }
 
@@ -1432,19 +1517,38 @@ class ZeehoMonthRide {
         break;
       }
     }
+    final days = rawDays.map(ZeehoRideDay.fromMap).toList(growable: false);
+    // `rideMileageTotal` / `ridingTimeTotal*` in myRideInfo are all-time
+    // vehicle totals (they match the odometer), NOT this month's totals.
+    // Use explicit month fields when the server sends them; otherwise sum the
+    // daily rows that belong to the requested month. Missing stays `null`.
+    final explicitMileage = _pickNumber(map, const [
+      'rideMileageMonth',
+      'monthMileage',
+    ], min: 0);
+    final explicitDuration = _pickNumber(map, const [
+      'ridingTimeMonthUnitMinute',
+      'ridingTimeMonth',
+      'monthDurationMinutes',
+    ], min: 0);
+    double? sumOf(double? Function(ZeehoRideDay day) pick) {
+      double total = 0;
+      var seen = false;
+      for (final day in days) {
+        final value = pick(day);
+        if (value != null) {
+          total += value;
+          seen = true;
+        }
+      }
+      return seen ? total : null;
+    }
+
     return ZeehoMonthRide(
-      days: rawDays.map(ZeehoRideDay.fromMap).toList(growable: false),
-      totalMileageKm: _pickNumber(map, const [
-        'rideMileageTotal',
-        'totalMileage',
-        'rideMileageMonth',
-      ], min: 0),
-      totalDurationMinutes: _pickNumber(map, const [
-        'ridingTimeTotalUnitMinute',
-        'ridingTimeMonthUnitMinute',
-        'totalRidingTime',
-        'ridingTimeTotal',
-      ], min: 0),
+      days: days,
+      totalMileageKm: explicitMileage ?? sumOf((day) => day.mileageKm),
+      totalDurationMinutes:
+          explicitDuration ?? sumOf((day) => day.durationMinutes),
       raw: map,
     );
   }

@@ -632,21 +632,27 @@ class ZeehoCloudController extends ChangeNotifier {
     });
     await section('messages', () async {
       _unreadCount = await api.fetchUnreadMessageCount();
-      if (!hasUid) {
-        _messages = null;
-        throw const ZeehoConfigurationException('缺少用户 ID，暂时无法读取消息列表。');
-      }
-      _messages = await api.fetchMessages(page: 1, pageSize: 20);
     });
+    if (hasUid) {
+      await section('messageList', () async {
+        _messages = await api.fetchMessages(page: 1, pageSize: 20);
+      });
+    } else {
+      _messages = null;
+    }
     await section('points', () async {
       _totalPoints = await api.fetchTotalPoints();
-      if (hasUid) {
-        _pointsTasks = await api.fetchPointsTasks();
-      }
-      if (hasUid) {
-        _profile = await api.fetchProfile();
-      }
     });
+    if (hasUid) {
+      // Secondary data: a parse/request failure here must not hide the
+      // already fetched total points or blank the visible cards.
+      await section('pointsTasks', () async {
+        _pointsTasks = await api.fetchPointsTasks();
+      });
+      await section('profile', () async {
+        _profile = await api.fetchProfile();
+      });
+    }
     if (vin != null && vin.isNotEmpty) {
       final now = DateTime.now();
       // Widget summary and battery telemetry are optional extras; a failure

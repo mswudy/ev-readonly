@@ -918,7 +918,14 @@ class _CloudPageState extends State<CloudPage> {
             if (cloud.sectionErrors['messages'] != null) ...[
               const SizedBox(height: 6),
               Text(
-                '消息读取失败：${cloud.sectionErrors['messages']}',
+                '未读消息读取失败：${cloud.sectionErrors['messages']}',
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
+              ),
+            ],
+            if (cloud.sectionErrors['messageList'] != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                '消息列表读取失败：${cloud.sectionErrors['messageList']}',
                 style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
               ),
             ],
@@ -1004,6 +1011,26 @@ class _CloudPageState extends State<CloudPage> {
     final month = cloud.monthRide;
     final days = month?.days ?? const <ZeehoRideDay>[];
     final rideError = cloud.sectionErrors['rides'];
+    // Prefer today's own row from this month's daily records (the reference
+    // client does the same); fall back to the home summary only for the field
+    // that is missing. Never borrow the last ride's duration for "today".
+    final now = DateTime.now();
+    ZeehoRideDay? todayRecord;
+    for (final day in days) {
+      final parsed = day.day;
+      final isToday = parsed != null
+          ? parsed.year == now.year &&
+                parsed.month == now.month &&
+                parsed.day == now.day
+          : _isSameRideDate(day.date, now);
+      if (isToday) {
+        todayRecord = day;
+        break;
+      }
+    }
+    final todayMileageKm = todayRecord?.mileageKm ?? summary?.todayMileageKm;
+    final todayDurationMinutes =
+        todayRecord?.durationMinutes ?? summary?.todayDurationMinutes;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -1031,13 +1058,13 @@ class _CloudPageState extends State<CloudPage> {
               children: [
                 _CloudMetric(
                   label: '今日里程',
-                  value: summary?.todayMileageKm == null
+                  value: todayMileageKm == null
                       ? '--'
-                      : '${_fmt(summary!.todayMileageKm!, 1)} km',
+                      : '${_fmt(todayMileageKm, 1)} km',
                 ),
                 _CloudMetric(
                   label: '今日时长',
-                  value: _minutes(summary?.todayDurationMinutes),
+                  value: _minutes(todayDurationMinutes),
                 ),
                 _CloudMetric(
                   label: '最近一次里程',
@@ -1318,6 +1345,19 @@ class _MoreData extends StatelessWidget {
       ],
     );
   }
+}
+
+bool _isSameRideDate(String? raw, DateTime date) {
+  if (raw == null) return false;
+  final numbers = RegExp(r'\d+')
+      .allMatches(raw)
+      .map((match) => int.tryParse(match.group(0)!))
+      .whereType<int>()
+      .toList();
+  if (numbers.length < 3) return false;
+  return numbers[0] == date.year &&
+      numbers[1] == date.month &&
+      numbers[2] == date.day;
 }
 
 String _fmt(double value, int digits) {
