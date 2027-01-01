@@ -27,32 +27,43 @@ void main() {
     );
   }
 
-  test('prefers today riding data once at least 1 km is recorded', () {
+  test('averages multiple rides through the month-to-date totals', () {
     final e = estimate(todayKwh: 2.0, todayKm: 20, monthKwh: 6.0, monthKm: 100);
     expect(e, isNotNull);
-    expect(e!.basis, '今日');
-    expect(e.remainingKwh, closeTo(3.12, 1e-9));
-    expect(e.whPerKm, closeTo(100, 1e-9));
-    expect(e.remainingKm, closeTo(31.2, 1e-9));
-    expect(estimatedRangeKmText(e), 31);
-  });
-
-  test('falls back to this month when today has no usable sample', () {
-    final e = estimate(
-      todayKwh: 0.01,
-      todayKm: 0.5, // below the 1 km minimum today
-      monthKwh: 6.0,
-      monthKm: 100,
-    );
-    expect(e, isNotNull);
     expect(e!.basis, '本月');
+    expect(e.remainingKwh, closeTo(3.12, 1e-9));
+    // 6 kWh over 100 km (several rides) = 60 Wh/km, not today's 100 Wh/km.
     expect(e.whPerKm, closeTo(60, 1e-9));
     expect(e.remainingKm, closeTo(52.0, 1e-9));
     expect(estimatedRangeKmText(e), 52);
-    // A zero today sample also falls through to the month.
+  });
+
+  test('falls back to today when the month sample is not usable yet', () {
+    final e = estimate(
+      todayKwh: 2.0,
+      todayKm: 20,
+      monthKwh: 0.0,
+      monthKm: 0.5, // month below the 1 km minimum
+    );
+    expect(e, isNotNull);
+    expect(e!.basis, '今日');
+    expect(e.whPerKm, closeTo(100, 1e-9));
+    expect(e.remainingKm, closeTo(31.2, 1e-9));
+    expect(estimatedRangeKmText(e), 31);
+    // A zero month energy also falls through to today.
     expect(
-      estimate(todayKwh: 0, todayKm: 30, monthKwh: 6.0, monthKm: 100)!.basis,
-      '本月',
+      estimate(todayKwh: 2.0, todayKm: 20, monthKwh: 0, monthKm: 30)!.basis,
+      '今日',
+    );
+    // More rides in the month → the same today's sample no longer matters.
+    expect(
+      estimate(
+        todayKwh: 2.0,
+        todayKm: 20,
+        monthKwh: 6.0,
+        monthKm: 100,
+      )!.whPerKm,
+      closeTo(60, 1e-9),
     );
   });
 

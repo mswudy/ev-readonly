@@ -11,9 +11,11 @@ import 'zeeho_models.dart';
 ///   consumption (kWh/km)   = cloud "energy used" (kWh) ÷ cloud "distance" (km)
 ///   remaining range (km)   = remaining energy ÷ consumption
 ///
-/// The consumption sample prefers today's riding once at least
-/// [kMinSampleDistanceKm] is recorded, otherwise the current month's totals.
-/// Missing or implausible inputs return null — the UI then shows `--`.
+/// The consumption sample prefers the current month's totals: they already
+/// sum every ride this month, so each additional ride refines (corrects) the
+/// consumption rate. Today's sample is only a fallback when the month has
+/// not yet accumulated [kMinSampleDistanceKm]. Missing or implausible inputs
+/// return null — the UI then shows `--`.
 class RangeEstimate {
   const RangeEstimate({
     required this.remainingKm,
@@ -77,29 +79,31 @@ RangeEstimate? estimateRange({
   double? distanceKm;
   String? basis;
 
-  final todayKwh = batteryInfo?.powerUseToday;
-  final todayKm = rideSummary?.todayMileageKm;
-  if (todayKwh != null &&
-      todayKm != null &&
-      todayKwh.isFinite &&
-      todayKm.isFinite &&
-      todayKwh > 0 &&
-      todayKm >= kMinSampleDistanceKm) {
-    usedKwh = todayKwh;
-    distanceKm = todayKm;
-    basis = '今日';
+  // Month-to-date first: an average over (usually) several rides, so the
+  // estimate is corrected automatically as more rides are recorded.
+  final monthKwh = batteryInfo?.powerUseMonth;
+  final monthKm = monthRide?.totalMileageKm;
+  if (monthKwh != null &&
+      monthKm != null &&
+      monthKwh.isFinite &&
+      monthKm.isFinite &&
+      monthKwh > 0 &&
+      monthKm >= kMinSampleDistanceKm) {
+    usedKwh = monthKwh;
+    distanceKm = monthKm;
+    basis = '本月';
   } else {
-    final monthKwh = batteryInfo?.powerUseMonth;
-    final monthKm = monthRide?.totalMileageKm;
-    if (monthKwh != null &&
-        monthKm != null &&
-        monthKwh.isFinite &&
-        monthKm.isFinite &&
-        monthKwh > 0 &&
-        monthKm >= kMinSampleDistanceKm) {
-      usedKwh = monthKwh;
-      distanceKm = monthKm;
-      basis = '本月';
+    final todayKwh = batteryInfo?.powerUseToday;
+    final todayKm = rideSummary?.todayMileageKm;
+    if (todayKwh != null &&
+        todayKm != null &&
+        todayKwh.isFinite &&
+        todayKm.isFinite &&
+        todayKwh > 0 &&
+        todayKm >= kMinSampleDistanceKm) {
+      usedKwh = todayKwh;
+      distanceKm = todayKm;
+      basis = '今日';
     }
   }
   if (usedKwh == null || distanceKm == null || basis == null) return null;
