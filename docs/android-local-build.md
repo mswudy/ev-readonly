@@ -69,7 +69,7 @@ flutter build apk --release --dart-define-from-file=C:/dev/android-keys/diag-upl
 build\app\outputs\flutter-apk\app-release.apk
 ```
 
-当前本地构建（2027-01-01，0.9.1+25，已含后胎 110/70-12 → 默认 1402 mm）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.0MB)`，52,437,222 字节，SHA-256 `99f732e4992d59dc943382e3cc7d57e6aadbad3133da23888f716466989c5f3a`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。
+当前本地构建（2027-01-01，0.9.1+25，含后胎 110/70-12 → 默认 1402 mm、诊断日志上传到 N1）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.3MB)`，52,699,582 字节，SHA-256 `8745e953ffb23bee0ee58c97769c27191cb0d739b6306383ebb6da9833821dd4`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。已核对编译后的 `libapp.so` 含上传令牌，且 App 的 `DiagnosticUploader` 已通过真实 HTTPS 上传到 N1 并用 `/evlogs/latest` 读回校验。
 
 说明：
 
