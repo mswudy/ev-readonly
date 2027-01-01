@@ -54,4 +54,26 @@ void main() {
     await ble.start();
     expect(ble.lastKnownDesignCapacityAh, 78.0);
   });
+
+  test('today measured energy loads only for the current day', () async {
+    final now = DateTime.now();
+    final today = '${now.year}-${now.month}-${now.day}';
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'range_energy_day': today,
+      'range_energy_wh': 12.5,
+    });
+    final todayBle = EvBleController();
+    addTearDown(todayBle.dispose);
+    await todayBle.start();
+    expect(todayBle.todayMeasuredEnergyWh, closeTo(12.5, 1e-9));
+
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'range_energy_day': '2020-1-1',
+      'range_energy_wh': 12.5,
+    });
+    final staleBle = EvBleController();
+    addTearDown(staleBle.dispose);
+    await staleBle.start();
+    expect(staleBle.todayMeasuredEnergyWh, 0);
+  });
 }

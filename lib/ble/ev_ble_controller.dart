@@ -85,6 +85,8 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   static const String _prefsCtrlName = 'controller_remote_name';
   static const String _prefsAutoConnect = 'ble_auto_connect';
   static const String _prefsBmsCapacityAh = 'bms_design_capacity_ah';
+  static const String _prefsEnergyDay = 'range_energy_day';
+  static const String _prefsEnergyWh = 'range_energy_wh';
   static const String _secureCtrlPassword = 'lingbo_bond_password';
 
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
@@ -94,6 +96,12 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   bool _foreground = true;
   bool _autoConnect = true;
   double? _lastDesignCapacityAh;
+  String? _energyDayKey;
+  double _measuredEnergyWh = 0;
+  DateTime? _energyLastAt;
+  double? _energyLastVolts;
+  double? _energyLastAmps;
+  DateTime? _energyLastPersistAt;
 
   // Scan state.
   bool _isScanning = false;
@@ -150,6 +158,15 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   /// BMS reading so the estimated range can still be computed from cloud SOC
   /// when the phone is not connected to the bike.
   double? get lastKnownDesignCapacityAh => _lastDesignCapacityAh;
+
+  /// Energy used today as measured by this app from live BMS readings
+  /// (trapezoidal integration of pack voltage × current). Only accumulates
+  /// while the BMS link is live in the foreground. Persisted per day.
+  double get todayMeasuredEnergyWh {
+    final key = _localDayKey(DateTime.now());
+    return _energyDayKey == key ? _measuredEnergyWh : 0;
+  }
+
   String? get scanError => _scanError;
   String? get setupError => _setupError;
 
@@ -233,6 +250,9 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     if (!_foreground) return;
     _foreground = false;
     _log('lifecycle', 'App 进入后台/锁屏，停止前台采集');
+    _energyLastAt = null;
+    _energyLastVolts = null;
+    _energyLastAmps = null;
     _scanSub?.cancel();
     _scanSub = null;
     _isScanning = false;
@@ -284,6 +304,8 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _controllerName = prefs.getString(_prefsCtrlName);
       _autoConnect = prefs.getBool(_prefsAutoConnect) ?? true;
       _lastDesignCapacityAh = prefs.getDouble(_prefsBmsCapacityAh);
+      _energyDayKey = prefs.getString(_prefsEnergyDay);
+      _measuredEnergyWh = prefs.getDouble(_prefsEnergyWh) ?? 0;
     } catch (_) {
       // Storage not available (e.g. a pure widget test); keep in-memory state.
     }
@@ -736,6 +758,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         _bmsReading = reading;
         final designAh = reading.designCapacityAh;
         if (designAh != null) _rememberBmsCapacity(designAh);
+        _integrateBmsEnergy(reading);
         _bmsLastLoggedError = null;
         if (!_bmsFirstReadingLogged) {
           _bmsFirstReadingLogged = true;
@@ -1038,6 +1061,62 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
 
   // ------------------------------------------------------------- test diary
 
+  /// Integrates the live BMS pack voltage × current over time into a daily
+  /// "measured energy" total. Gaps longer than 10 s (background, reconnect)
+  /// are ignored so idle time is never counted as riding.
+  void _integrateBmsEnergy(YanyangBReading reading) {
+    final now = reading.updatedAt;
+    final dayKey = _localDayKey(now);
+    if (_energyDayKey != dayKey) {
+      _energyDayKey = dayKey;
+      _measuredEnergyWh = 0;
+      _energyLastAt = null;
+      _energyLastVolts = null;
+      _energyLastAmps = null;
+      _energyLastPersistAt = null;
+    }
+    final volts = reading.packVoltageVolts;
+    final amps = reading.currentAmps;
+    final lastAt = _energyLastAt;
+    final lastV = _energyLastVolts;
+    final lastI = _energyLastAmps;
+    if (lastAt != null && lastV != null && lastI != null) {
+      final dt = now.difference(lastAt).inMilliseconds / 1000.0;
+      if (dt > 0 && dt <= 10) {
+        final p0 = lastV * lastI;
+        final p1 = volts * amps;
+        final wh = (p0 + p1) / 2 * dt / 3600.0;
+        if (wh.isFinite) {
+          _measuredEnergyWh = math.max(0, _measuredEnergyWh + wh);
+        }
+      }
+    }
+    _energyLastAt = now;
+    _energyLastVolts = volts;
+    _energyLastAmps = amps;
+    final lastPersist = _energyLastPersistAt;
+    if (lastPersist != null &&
+        now.difference(lastPersist) < const Duration(seconds: 15)) {
+      return;
+    }
+    _energyLastPersistAt = now;
+    final day = _energyDayKey;
+    final wh = _measuredEnergyWh;
+    if (day == null) return;
+    unawaited(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_prefsEnergyDay, day);
+        await prefs.setDouble(_prefsEnergyWh, wh);
+      } catch (_) {
+        // Diagnostics/learning inputs are best effort.
+      }
+    }());
+  }
+
+  static String _localDayKey(DateTime time) =>
+      '${time.year}-${time.month}-${time.day}';
+
   void _rememberBmsCapacity(double capacityAh) {
     if (!capacityAh.isFinite || capacityAh <= 0) return;
     final previous = _lastDesignCapacityAh;
@@ -1108,7 +1187,8 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
           '${reading.designCapacityAh?.toStringAsFixed(1) ?? '--'}Ah '
           'SOH=${reading.sohPercent ?? '--'}% 循环=${reading.cycles ?? '--'} '
           'MOS=${reading.mosTemperatureC?.toStringAsFixed(0) ?? '--'}℃ '
-          '告警=0x${reading.alarmBits.toRadixString(16).toUpperCase()}',
+          '告警=0x${reading.alarmBits.toRadixString(16).toUpperCase()} '
+          '今日实测=${_measuredEnergyWh.toStringAsFixed(2)}Wh',
     );
   }
 

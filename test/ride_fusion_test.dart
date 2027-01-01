@@ -136,9 +136,11 @@ void main() {
       expect(find.text('极核云端'), findsOneWidget);
       expect(find.text('预计续航'), findsOneWidget);
       // The mock has no riding history (the ride endpoints are not handled by
-      // this gateway), so no estimate is possible and the cloud-provided
-      // range is never used instead.
-      expect(find.text('骑行数据不足'), findsOneWidget);
+      // this gateway) and cloud energy is 0, so the estimate starts from the
+      // conservative self-measured prior (50 Wh/km):
+      // 78 Ah × 64% × 79.14 V ≈ 3.95 kWh → 3.95 / 0.05 ≈ 79 km.
+      expect(find.text('79 km'), findsOneWidget);
+      expect(find.text('按默认电耗'), findsOneWidget);
       expect(find.textContaining('数据时间'), findsOneWidget);
       expect(find.textContaining('11 km'), findsNothing);
       expect(find.textContaining('33 km'), findsNothing);
@@ -160,8 +162,8 @@ void main() {
       expect(find.text('本月用电'), findsNothing);
       expect(find.text('充电次数'), findsNothing);
       expect(find.text('保护板未连接'), findsNothing);
-      // 7 live rows + the estimated range are all "--" in this state.
-      expect(find.text('--'), findsNWidgets(8));
+      // The 7 live rows are "--" in this state.
+      expect(find.text('--'), findsNWidgets(7));
 
       // Slim cloud strip keeps only odometer + location.
       expect(find.byType(CloudSummaryCard), findsOneWidget);
@@ -238,6 +240,60 @@ void main() {
       expect(find.textContaining('55 km'), findsNothing);
       expect(find.textContaining('33 km'), findsNothing);
       expect(find.textContaining('11 km'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'uses the consumption learned from measured riding once enough distance is accumulated',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      FlutterSecureStorage.setMockInitialValues(<String, String>{
+        'zeeho_app_id': testAppId,
+        'zeeho_app_secret': testAppSecret,
+        'zeeho_basic': testBasic,
+        'zeeho_token': accessToken,
+        'zeeho_user_id': testUserId,
+      });
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'zeeho_auto_refresh_minutes': 0,
+        // Lifetime measured totals: 23 Wh over 0.5 km → 46 Wh/km learned.
+        'range_learn_total_wh': 23.0,
+        'range_learn_total_km': 0.5,
+      });
+      final cloud = ZeehoCloudController(httpClient: _gateway());
+      addTearDown(cloud.dispose);
+      final ble = EvBleController();
+      addTearDown(ble.dispose);
+
+      await cloud.start();
+      for (var i = 0; i < 80; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+        if (cloud.home?.snapshot != null &&
+            cloud.widgets != null &&
+            cloud.batteryInfo != null) {
+          break;
+        }
+      }
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: RidePage(ble: ble, cloud: cloud),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+
+      // Cloud energy is 0 and there is no cloud ride history here, so the
+      // self-measured average is used: 78 Ah × 64% × 79.14 V ≈ 3.95 kWh
+      // divided by 46 Wh/km ≈ 85.9 km → shown as 85 km.
+      expect(find.text('预计续航'), findsOneWidget);
+      expect(find.text('85 km'), findsOneWidget);
+      expect(find.text('按实测电耗'), findsOneWidget);
+      expect(find.text('按默认电耗'), findsNothing);
     },
   );
 }

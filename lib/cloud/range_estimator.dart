@@ -56,24 +56,12 @@ RangeEstimate? estimateRange({
   required ZeehoRideSummary? rideSummary,
   required ZeehoMonthRide? monthRide,
 }) {
-  if (socPercent == null ||
-      packVoltageVolts == null ||
-      designCapacityAh == null) {
-    return null;
-  }
-  if (!socPercent.isFinite ||
-      !packVoltageVolts.isFinite ||
-      !designCapacityAh.isFinite ||
-      socPercent <= 0 ||
-      socPercent > 100 ||
-      packVoltageVolts <= 0 ||
-      designCapacityAh <= 0) {
-    return null;
-  }
-
-  final remainingKwh =
-      designCapacityAh * (socPercent / 100.0) * packVoltageVolts / 1000.0;
-  if (!remainingKwh.isFinite || remainingKwh <= 0) return null;
+  final remainingKwh = remainingEnergyKwh(
+    socPercent: socPercent,
+    packVoltageVolts: packVoltageVolts,
+    designCapacityAh: designCapacityAh,
+  );
+  if (remainingKwh == null) return null;
 
   double? usedKwh;
   double? distanceKm;
@@ -127,6 +115,35 @@ RangeEstimate? estimateRange({
     consumedKwh: usedKwh,
     distanceKm: distanceKm,
   );
+}
+
+/// Remaining pack energy estimate (kWh): design capacity × SOC% × voltage.
+///
+/// Shared by the cloud-consumption estimate and the self-measured learner
+/// fallback. Returns null for missing or out-of-range inputs.
+double? remainingEnergyKwh({
+  required double? socPercent,
+  required double? packVoltageVolts,
+  required double? designCapacityAh,
+}) {
+  if (socPercent == null ||
+      packVoltageVolts == null ||
+      designCapacityAh == null) {
+    return null;
+  }
+  if (!socPercent.isFinite ||
+      !packVoltageVolts.isFinite ||
+      !designCapacityAh.isFinite ||
+      socPercent <= 0 ||
+      socPercent > 100 ||
+      packVoltageVolts <= 0 ||
+      designCapacityAh <= 0) {
+    return null;
+  }
+  final remaining =
+      designCapacityAh * (socPercent / 100.0) * packVoltageVolts / 1000.0;
+  if (!remaining.isFinite || remaining <= 0) return null;
+  return remaining;
 }
 
 /// Rounds the estimate down to whole kilometres for a conservative glanceable

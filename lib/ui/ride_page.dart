@@ -1,8 +1,10 @@
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ble/ev_ble_controller.dart';
+import '../cloud/consumption_learner.dart';
 import '../cloud/range_estimator.dart';
 import '../cloud/zeeho_cloud_controller.dart';
 import '../cloud/zeeho_models.dart';
@@ -45,6 +47,15 @@ class RidePage extends StatefulWidget {
 const double kFallbackPackCapacityAh = 78.0;
 
 class _RidePageState extends State<RidePage> {
+  static const String _kLearnTotalWh = 'range_learn_total_wh';
+  static const String _kLearnTotalKm = 'range_learn_total_km';
+  static const String _kLearnDay = 'range_learn_day';
+  static const String _kLearnDayCloudKm = 'range_learn_day_cloud_km';
+  static const String _kLearnDayMeasuredWh = 'range_learn_day_measured_wh';
+
+  ConsumptionLearning _learning = const ConsumptionLearning();
+  bool _learningLoaded = false;
+
   EvBleController get ble => widget.ble;
   ZeehoCloudController get cloud => widget.cloud;
 
@@ -52,6 +63,72 @@ class _RidePageState extends State<RidePage> {
   void initState() {
     super.initState();
     ble.start();
+    ble.addListener(_onInputsChanged);
+    cloud.addListener(_onInputsChanged);
+    _loadLearning();
+  }
+
+  @override
+  void dispose() {
+    ble.removeListener(_onInputsChanged);
+    cloud.removeListener(_onInputsChanged);
+    super.dispose();
+  }
+
+  void _onInputsChanged() {
+    if (!mounted) return;
+    _observeLearning();
+  }
+
+  /// Loads the running, self-correction consumption average and its day
+  /// snapshot (persisted by [_persistLearning]).
+  Future<void> _loadLearning() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _learning = ConsumptionLearning(
+        totalWh: prefs.getDouble(_kLearnTotalWh) ?? 0,
+        totalKm: prefs.getDouble(_kLearnTotalKm) ?? 0,
+        dayKey: prefs.getString(_kLearnDay),
+        dayCloudKm: prefs.getDouble(_kLearnDayCloudKm),
+        dayMeasuredWh: prefs.getDouble(_kLearnDayMeasuredWh) ?? 0,
+      );
+    } catch (_) {
+      // Keep the in-memory default when storage is unavailable.
+    }
+    _learningLoaded = true;
+    if (mounted) setState(() {});
+    _observeLearning();
+  }
+
+  /// Pairs the app-measured BMS energy with cloud distance increments.
+  void _observeLearning() {
+    if (!_learningLoaded) return;
+    final now = DateTime.now();
+    final dayKey = '${now.year}-${now.month}-${now.day}';
+    final next = observeConsumption(
+      _learning,
+      dayKey: dayKey,
+      measuredWhToday: ble.todayMeasuredEnergyWh,
+      cloudKmToday: cloud.rideSummary?.todayMileageKm,
+    );
+    if (identical(next, _learning)) return;
+    if (mounted) setState(() => _learning = next);
+    _persistLearning(next);
+  }
+
+  Future<void> _persistLearning(ConsumptionLearning state) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_kLearnTotalWh, state.totalWh);
+      await prefs.setDouble(_kLearnTotalKm, state.totalKm);
+      final dayKey = state.dayKey;
+      if (dayKey != null) await prefs.setString(_kLearnDay, dayKey);
+      final dayKm = state.dayCloudKm;
+      if (dayKm != null) await prefs.setDouble(_kLearnDayCloudKm, dayKm);
+      await prefs.setDouble(_kLearnDayMeasuredWh, state.dayMeasuredWh);
+    } catch (_) {
+      // Learning persistence is best effort.
+    }
   }
 
   Future<void> _refreshCloud() async {
@@ -108,7 +185,7 @@ class _RidePageState extends State<RidePage> {
                 battery?.voltageVolts ??
                 widgets?.voltageVolts ??
                 controller?.busVoltageVolts;
-            final range = estimateRange(
+            final cloudRange = estimateRange(
               socPercent: soc,
               packVoltageVolts: rangeVoltage,
               designCapacityAh: rangeCapacityAh,
@@ -116,14 +193,29 @@ class _RidePageState extends State<RidePage> {
               rideSummary: cloud.rideSummary,
               monthRide: cloud.monthRide,
             );
-            final rangeKm = estimatedRangeKmText(range);
-            final rangeHint = range != null
-                ? '按${range.basis}电耗'
-                : soc == null || rangeVoltage == null
-                ? '数据不足'
-                : battery == null
-                ? (cloud.isLoggedIn ? '云端无电耗' : '需登录云端')
-                : '骑行数据不足';
+            final remainingKwh = remainingEnergyKwh(
+              socPercent: soc,
+              packVoltageVolts: rangeVoltage,
+              designCapacityAh: rangeCapacityAh,
+            );
+            double? rangeValue;
+            String rangeHint;
+            if (cloudRange != null) {
+              rangeValue = cloudRange.remainingKm;
+              rangeHint = '按${cloudRange.basis}电耗';
+            } else if (remainingKwh != null) {
+              // This vehicle's cloud reports 0 kWh for its energy fields, so
+              // fall back to consumption measured by the phone itself (BMS
+              // voltage × current over cloud distance). Until enough riding
+              // has been measured, use the conservative prior.
+              final learned = _learning.learnedWhPerKm;
+              final whPerKm = learned ?? kDefaultWhPerKm;
+              rangeValue = remainingKwh / (whPerKm / 1000.0);
+              rangeHint = learned != null ? '按实测电耗' : '按默认电耗';
+            } else {
+              rangeHint = '数据不足';
+            }
+            final rangeKm = rangeKmFromEstimate(rangeValue);
 
             final hasCloud =
                 cloud.isLoggedIn &&
