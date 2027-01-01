@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ble/ev_ble_controller.dart';
 import '../diagnostics/test_log.dart';
+import 'app_updater.dart';
 import 'car_dashboard_page.dart';
 import 'car_metrics.dart';
 import 'car_settings_page.dart';
@@ -25,12 +26,14 @@ class CarHomePage extends StatefulWidget {
   State<CarHomePage> createState() => _CarHomePageState();
 }
 
-class _CarHomePageState extends State<CarHomePage> {
+class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   static const String _wheelCircumferenceKey = 'ev_ride_wheel_circumference_mm';
 
   int _index = 0;
   late final ValueNotifier<int> _wheelCircumferenceMm;
   late final DiagnosticUploader _diagnosticUploader;
+  late final AppUpdater _appUpdater;
+  int? _promptedUpdateVersion;
 
   EvBleController get ble => widget.ble;
 
@@ -39,10 +42,14 @@ class _CarHomePageState extends State<CarHomePage> {
     super.initState();
     _wheelCircumferenceMm = ValueNotifier<int>(kCarDefaultWheelCircumferenceMm);
     _diagnosticUploader = DiagnosticUploader();
+    _appUpdater = AppUpdater();
+    _appUpdater.addListener(_onUpdaterChanged);
+    WidgetsBinding.instance.addObserver(this);
     ble.start();
     unawaited(_loadWheelCalibration());
     unawaited(_startTestLog());
     unawaited(_diagnosticUploader.start());
+    unawaited(_appUpdater.start());
   }
 
   Future<void> _loadWheelCalibration() async {
@@ -64,15 +71,46 @@ class _CarHomePageState extends State<CarHomePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _appUpdater.removeListener(_onUpdaterChanged);
+    _appUpdater.dispose();
     _wheelCircumferenceMm.dispose();
     _diagnosticUploader.dispose();
     ble.dispose();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // Coming back to the app is the natural moment to look for a newer
+      // build published to N1. AppUpdater debounces automatic checks.
+      unawaited(_appUpdater.checkForUpdate());
+    }
+  }
+
+  void _onUpdaterChanged() {
+    final info = _appUpdater.info;
+    if (!_appUpdater.hasUpdate || info == null) return;
+    if (_promptedUpdateVersion == info.versionCode) return;
+    _promptedUpdateVersion = info.versionCode;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_appUpdater.hasUpdate) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text('发现新版本 ${info.label}，可在设置中更新'),
+          duration: const Duration(seconds: 10),
+          action: SnackBarAction(label: '去更新', onPressed: () => _selectTab(1)),
+        ),
+      );
+    });
+  }
+
   void _selectTab(int value) {
     if (_index == value) return;
     setState(() => _index = value);
+    if (value == 1) unawaited(_appUpdater.checkForUpdate());
   }
 
   @override
@@ -92,6 +130,7 @@ class _CarHomePageState extends State<CarHomePage> {
               ble: ble,
               wheelCircumferenceMm: _wheelCircumferenceMm,
               diagnosticUploader: _diagnosticUploader,
+              appUpdater: _appUpdater,
             ),
           ],
         );

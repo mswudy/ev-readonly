@@ -69,7 +69,7 @@ flutter build apk --release --dart-define-from-file=C:/dev/android-keys/diag-upl
 build\app\outputs\flutter-apk\app-release.apk
 ```
 
-当前本地构建（2027-01-01，0.9.1+27，含后胎 110/70-12 → 默认 1402 mm、诊断日志上传到 N1、凌博控制器会话修复、安卓彦阳 BMS 高优先级连接与无响应写）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.3MB)`，52,765,118 字节，SHA-256 `189a4be84d18fbe5f1bcfcc580d4881035f01c4b60cb738ceb4b4a88f4db88b5`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。已核对编译后的 `libapp.so` 含上传令牌和新日志文案，且 App 的 `DiagnosticUploader` 已通过真实 HTTPS 上传到 N1 并用 `/evlogs/latest` 读回校验。
+当前本地构建（2027-01-01，0.9.1+28，含后胎 110/70-12 → 默认 1402 mm、诊断日志上传到 N1、凌博控制器会话修复、安卓彦阳 BMS 高优先级连接与无响应写、应用内 N1 更新器）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.6MB)`，53,044,634 字节，SHA-256 `ac7b0f60153743c0ee4783c6fd2b1b26f864d25f0f4d85ebea32e5ccf2f3802a`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。已核对编译后的 `libapp.so` 含上传令牌与更新器文案，且 App 的 `DiagnosticUploader` 已通过真实 HTTPS 上传到 N1 并用 `/evlogs/latest` 读回校验。
 
 ### BLE 连接修复记录（2027-01-01 真机日志定位）
 
@@ -117,6 +117,27 @@ Invoke-RestMethod -Uri 'https://pc.tajiaozaizai.top/evlogs/latest?device=android
 ```
 
 > 诊断上传不是极核云端：不会请求车辆云数据、不会签到，也不上传仪表数据；只有你开启时才会发送测试记录文本。
+
+## 应用内更新（通过 N1，0.9.1+28 起）
+
+在外面测试时不用再连电脑：新包发布到 N1 后，手机上的 App 自己检查、下载并调起系统安装器。
+
+- N1 接口（都在现有 `/evlogs` Caddy 路由下，同一个 Bearer 令牌）：`GET /evlogs/app/latest` 返回最新版本元数据；`GET /evlogs/app/download` 流式下载最新 APK。无令牌 401；未发布时 `app/latest` 返回 404。
+- N1 数据：`/var/lib/evlogs/app/latest.json` 与 `ev-readonly-<versionCode>.apk`，只保留最新 APK；目录属主 evlogs。原有日志接口与数据不变。
+- App 行为：启动约 5 秒后自动检查，回到前台、进入设置页时也会检查（30 秒防抖）；发现新版本时首页弹出 SnackBar（“去更新”跳到设置）。「设置 → 应用更新」显示当前版本、状态和更新说明，一键“下载并安装”，并有下载进度。首次安装系统会要求允许本 App“安装未知应用”，App 会弹出说明并打开对应系统设置页；返回后再点一次“安装更新”即可（不会重新下载）。
+- 校验：Dart 端校验文件大小与 `/app/latest` 的 SHA-256，不符就删除并报错；原生端校验包名、versionCode 必须大于当前版本、签名证书 SHA-256 与当前 App 完全一致，并且 APK 必须位于 App 私有 `files/updates` 目录内，否则拒绝调起安装器。最后仍由安卓系统安装确认弹窗由用户确认，不会静默安装。
+- 发布命令（本机执行，会自动校验 aapt2 versionCode、SHA-256，并回读 HTTPS 元数据与下载校验）：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\上汤芥菜\Documents\deepseek-harness\default-workspace\.tools\publish_ev_update.ps1 `
+  -Apk C:\dev\ev-readonly-android\build\app\outputs\flutter-apk\app-release.apk `
+  -VersionCode 29 -VersionName 0.9.1 `
+  -Notes "1. ... 2. ..."
+```
+
+- 引导下载（仅用于还没装更新器的旧包，如 0.9.1+26）：N1 `/etc/evlogs/bootstrap-key` 是一个随机 32 字符的下载能力密钥，`GET /evlogs/app/b/<key>` 无需 Bearer 即可下载当前发布的 APK（只返回 APK，不开放日志）；本机密钥在 `C:\dev\android-keys\ev-bootstrap-key.txt`，完整链接在 `.tools/ev-bootstrap-url.txt`。手机浏览器打开即可下载安装一次，装上 0.9.1+28 后就由应用内更新接管。
+- 注意：只有已安装 **0.9.1+28 或更高**的包才带更新器，所以 +28 用 adb 或上述引导链接安装一次；之后的新版本都可以通过 N1 更新。手机在家用 Wi-Fi 下无法解析 `pc.tajiaozaizai.top`（日志上传也有同样限制），检查更新/下载请用移动数据；在外面测试时不受影响。
+- 发布历史：0.9.1+28 是第一个带更新器的版本，已发布到 N1。
 
 ## 安装到已连接的安卓手机
 

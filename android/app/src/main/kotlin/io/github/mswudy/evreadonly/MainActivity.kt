@@ -2,14 +2,20 @@ package io.github.mswudy.evreadonly
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.Settings
 import android.view.WindowManager
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -50,6 +56,19 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "isRunning" -> result.success(RideKeepAliveService.isRunning)
+                else -> result.notImplemented()
+            }
+        }
+        MethodChannel(
+            messenger,
+            "evreadonly/updater",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "updatesDir" -> result.success(updatesDirectory())
+                "currentVersionCode" -> result.success(currentVersionCode())
+                "canRequestPackageInstalls" -> result.success(canRequestPackageInstalls())
+                "openInstallPermissionSettings" -> result.success(openInstallPermissionSettings())
+                "installApk" -> result.success(installApk(call.argument<String>("path")))
                 else -> result.notImplemented()
             }
         }
@@ -122,6 +141,130 @@ class MainActivity : FlutterActivity() {
     private fun documentsDirectory(): String {
         val external = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
         return (external ?: filesDir).absolutePath
+    }
+
+    private fun updatesDirectory(): String {
+        val dir = File(filesDir, "updates")
+        dir.mkdirs()
+        return dir.absolutePath
+    }
+
+    private fun currentVersionCode(): Long {
+        return try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    private fun canRequestPackageInstalls(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    private fun openInstallPermissionSettings(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        return try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun signingCertSha256(info: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signing = info.signingInfo ?: return emptySet()
+            if (signing.hasMultipleSigners()) {
+                signing.apkContentsSigners
+            } else {
+                signing.signingCertificateHistory
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures ?: return emptySet()
+        }
+        return signatures.map { signature ->
+            MessageDigest.getInstance("SHA-256")
+                .digest(signature.toByteArray())
+                .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        }.toSet()
+    }
+
+    /**
+     * Opens the system package installer for an APK downloaded into
+     * filesDir/updates. The package must be newer than this build, carry the
+     * same application id and be signed by the same release certificate;
+     * anything else is refused before the system installer is shown. Android
+     * still asks the user to confirm the installation; nothing is silent.
+     */
+    private fun installApk(path: String?): String {
+        if (path.isNullOrBlank()) return "invalid_path"
+        val updatesDir = File(filesDir, "updates").canonicalFile
+        val apk = File(path).canonicalFile
+        if (!apk.path.startsWith(updatesDir.path + File.separator) || !apk.isFile) {
+            return "invalid_path"
+        }
+        val archiveFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val currentFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val archive = try {
+            packageManager.getPackageArchiveInfo(apk.absolutePath, archiveFlags)
+        } catch (_: Exception) {
+            null
+        } ?: return "invalid_apk"
+        if (archive.packageName != packageName) return "wrong_package"
+        val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archive.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            archive.versionCode.toLong()
+        }
+        if (archiveCode <= currentVersionCode()) return "not_newer"
+        val currentCerts = try {
+            signingCertSha256(packageManager.getPackageInfo(packageName, currentFlags))
+        } catch (_: Exception) {
+            emptySet<String>()
+        }
+        val archiveCerts = signingCertSha256(archive)
+        if (currentCerts.isEmpty() || archiveCerts != currentCerts) {
+            return "signature_mismatch"
+        }
+        if (!canRequestPackageInstalls()) return "permission_required"
+        return try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apk)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            "started"
+        } catch (_: Exception) {
+            "installer_unavailable"
+        }
     }
 
     /**

@@ -69,6 +69,12 @@ void main() {
       );
       expect(manifest, contains('android.permission.WAKE_LOCK'));
       expect(manifest, contains('android.hardware.bluetooth_le'));
+      // In-app update packages downloaded from the user's N1.
+      expect(manifest, contains('android.permission.REQUEST_INSTALL_PACKAGES'));
+      expect(
+        manifest,
+        contains(r'android:authorities="${applicationId}.fileprovider"'),
+      );
     });
 
     test('MainActivity exposes Android diagnostics and QA launch extras', () {
@@ -85,6 +91,13 @@ void main() {
       expect(activity, contains('"evCloudTab"'));
       expect(activity, contains('"evCloudScroll"'));
       expect(activity, isNot(contains('evRideCaptureSpike')));
+      // In-app N1 updater: validated APK hand-off to the system installer.
+      expect(activity, contains('"evreadonly/updater"'));
+      expect(activity, contains('"updatesDir"'));
+      expect(activity, contains('"installApk"'));
+      expect(activity, contains('ACTION_MANAGE_UNKNOWN_APP_SOURCES'));
+      expect(activity, contains('FileProvider.getUriForFile'));
+      expect(activity, contains('"signature_mismatch"'));
     });
 
     test('background sign-in stays iOS-only; Android is offline', () {

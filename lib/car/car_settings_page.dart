@@ -8,23 +8,26 @@ import '../ui/app_theme.dart';
 import '../ui/bluetooth_settings_page.dart';
 import '../ui/settings_widgets.dart';
 import '../ui/test_log_page.dart';
+import 'app_updater.dart';
 import 'car_metrics.dart';
 import 'diagnostic_uploader.dart';
 
 /// Settings hub for the local-first Android car edition. Only local Bluetooth,
-/// wheel calibration, diagnostics and the optional diagnostic-log upload live
-/// here.
+/// wheel calibration, diagnostics, the optional diagnostic-log upload and
+/// updates downloaded from the user's own N1 live here.
 class CarSettingsPage extends StatelessWidget {
   const CarSettingsPage({
     super.key,
     required this.ble,
     required this.wheelCircumferenceMm,
     required this.diagnosticUploader,
+    required this.appUpdater,
   });
 
   final EvBleController ble;
   final ValueNotifier<int> wheelCircumferenceMm;
   final DiagnosticUploader diagnosticUploader;
+  final AppUpdater appUpdater;
 
   static const String _wheelPresetKey = 'ev_ride_wheel_preset';
   static const String _wheelCircumferenceKey = 'ev_ride_wheel_circumference_mm';
@@ -49,6 +52,34 @@ class CarSettingsPage extends StatelessWidget {
     wheelCircumferenceMm.value = choice.mm;
   }
 
+  Future<void> _downloadAndInstallUpdate(BuildContext context) async {
+    await appUpdater.downloadAndInstall();
+    if (!context.mounted) return;
+    if (!appUpdater.needsInstallPermission) return;
+    final openSettings = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('允许安装更新'),
+        content: const Text(
+          '安卓需要你允许本应用安装未知来源应用。点“打开设置”，打开“允许来自此来源的应用”，返回后再点“安装更新”。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('打开设置'),
+          ),
+        ],
+      ),
+    );
+    if (openSettings == true) {
+      await appUpdater.openInstallPermissionSettings();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -58,6 +89,7 @@ class CarSettingsPage extends StatelessWidget {
         wheelCircumferenceMm,
         TestLog.instance,
         diagnosticUploader,
+        appUpdater,
       ]),
       builder: (context, _) {
         final bms = ble.bmsName?.trim();
@@ -159,9 +191,32 @@ class CarSettingsPage extends StatelessWidget {
                 ],
               ),
             ),
+            const SectionHeader(title: '应用更新'),
+            AppCard(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+              child: Column(
+                children: [
+                  SettingsNavRow(
+                    icon: Icons.system_update_rounded,
+                    title: '检查更新',
+                    subtitle: appUpdater.configured
+                        ? '${appUpdater.status} · 当前 ${appUpdater.currentVersionLabel}'
+                        : '未配置更新地址或令牌',
+                    onTap: () => appUpdater.checkForUpdate(force: true),
+                  ),
+                  if (appUpdater.hasUpdate && appUpdater.info != null) ...[
+                    Divider(height: 1, color: theme.colorScheme.outlineVariant),
+                    _UpdateCard(
+                      updater: appUpdater,
+                      onInstall: () => _downloadAndInstallUpdate(context),
+                    ),
+                  ],
+                ],
+              ),
+            ),
             const SizedBox(height: AppSpace.lg),
             Text(
-              '车机模式不登录极核账号，仪表数据只来自车辆蓝牙；测试记录只在本机，开启上传后才会发送到你的 N1。',
+              '车机模式不登录极核账号，仪表数据只来自车辆蓝牙；测试记录只在本机，开启上传后才会发送到你的 N1；更新只从你的 N1 下载并校验签名。',
               style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
             ),
           ],
@@ -420,6 +475,77 @@ class CarAboutPage extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _UpdateCard extends StatelessWidget {
+  const _UpdateCard({required this.updater, required this.onInstall});
+
+  final AppUpdater updater;
+  final VoidCallback onInstall;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final info = updater.info;
+    if (info == null) return const SizedBox.shrink();
+    final downloading = updater.phase == UpdatePhase.downloading;
+    final percent = (updater.progress * 100).round();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '发现新版本 ${info.label}',
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (info.notes.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              info.notes,
+              style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
+            ),
+          ],
+          const SizedBox(height: AppSpace.sm),
+          Text(
+            '${(info.size / 1048576).toStringAsFixed(1)} MB · 从你的 N1 下载，校验 SHA-256 与签名后由系统安装',
+            style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
+          ),
+          if (downloading) ...[
+            const SizedBox(height: AppSpace.sm),
+            LinearProgressIndicator(
+              value: updater.progress > 0 ? updater.progress : null,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '已下载 $percent%',
+              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
+            ),
+          ],
+          const SizedBox(height: AppSpace.sm),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: updater.busy ? null : onInstall,
+              icon: Icon(
+                downloading
+                    ? Icons.downloading_rounded
+                    : Icons.download_rounded,
+              ),
+              label: Text(
+                updater.downloaded || updater.needsInstallPermission
+                    ? '安装更新'
+                    : '下载并安装',
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
