@@ -64,15 +64,27 @@ double? carPowerWatts({
 }
 
 /// Remaining pack energy in kWh from BMS SOC, voltage and (fallback) capacity.
+///
+/// When the BMS reports the remaining capacity in Ah that is used directly;
+/// otherwise SOC × design capacity (or the 78 Ah fallback) is used. Mixing a
+/// voltage from one link with a capacity from the other never happens here.
 double? carRemainingEnergyKwh({
   required int? socPercent,
   required double? packVoltageVolts,
   double? designCapacityAh,
+  double? remainingCapacityAh,
 }) {
-  if (socPercent == null || packVoltageVolts == null) return null;
-  final capacityAh = designCapacityAh ?? kCarFallbackPackCapacityAh;
-  if (capacityAh <= 0 || packVoltageVolts <= 0) return null;
-  final kwh = capacityAh * socPercent / 100.0 * packVoltageVolts / 1000.0;
+  if (packVoltageVolts == null || packVoltageVolts <= 0) return null;
+  double? usableAh;
+  if (remainingCapacityAh != null && remainingCapacityAh > 0) {
+    usableAh = remainingCapacityAh;
+  } else if (socPercent != null) {
+    final capacityAh = designCapacityAh ?? kCarFallbackPackCapacityAh;
+    if (capacityAh <= 0) return null;
+    usableAh = capacityAh * socPercent / 100.0;
+  }
+  if (usableAh == null || usableAh <= 0) return null;
+  final kwh = usableAh * packVoltageVolts / 1000.0;
   return kwh > 0 ? kwh : null;
 }
 
@@ -82,12 +94,14 @@ double? carEstimatedRangeKm({
   required int? socPercent,
   required double? packVoltageVolts,
   double? designCapacityAh,
+  double? remainingCapacityAh,
   double whPerKm = kCarDefaultWhPerKm,
 }) {
   final kwh = carRemainingEnergyKwh(
     socPercent: socPercent,
     packVoltageVolts: packVoltageVolts,
     designCapacityAh: designCapacityAh,
+    remainingCapacityAh: remainingCapacityAh,
   );
   if (kwh == null || whPerKm <= 0) return null;
   return (kwh / (whPerKm / 1000.0)).floorToDouble();
@@ -102,3 +116,29 @@ String carPowerText(double? watts) {
 String carRangeText(double? km) => km == null ? '--' : '${km.round()} km';
 
 String carSpeedText(double? kmh) => kmh == null ? '--' : '${kmh.round()}';
+
+String carVoltageText(double? volts) =>
+    volts == null ? '--' : '${volts.toStringAsFixed(1)} V';
+
+String carCurrentText(double? amps) =>
+    amps == null ? '--' : '${amps.toStringAsFixed(1)} A';
+
+String carTemperatureText(double? celsius) =>
+    celsius == null ? '--' : '${celsius.round()}℃';
+
+/// Compact trip duration, e.g. `1h05m`, `35 分`, `<1 分`.
+String carDurationText(Duration duration) {
+  if (duration <= Duration.zero) return '0 分';
+  final totalMinutes = duration.inMinutes;
+  if (totalMinutes < 1) return '<1 分';
+  final hours = totalMinutes ~/ 60;
+  final minutes = totalMinutes % 60;
+  if (hours == 0) return '$minutes 分';
+  return '${hours}h${minutes.toString().padLeft(2, '0')}m';
+}
+
+/// Distance with one decimal km; shows two decimals below 10 km.
+String carTripDistanceText(double km) {
+  final safe = km.isFinite ? km.clamp(0.0, 100000.0) : 0.0;
+  return '${safe < 10 ? safe.toStringAsFixed(2) : safe.toStringAsFixed(1)} km';
+}

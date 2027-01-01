@@ -10,6 +10,7 @@ import 'car_dashboard_page.dart';
 import 'car_metrics.dart';
 import 'car_settings_page.dart';
 import 'diagnostic_uploader.dart';
+import 'trip_computer.dart';
 
 /// Root of the offline Android car edition.
 ///
@@ -33,6 +34,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   late final ValueNotifier<int> _wheelCircumferenceMm;
   late final DiagnosticUploader _diagnosticUploader;
   late final AppUpdater _appUpdater;
+  late final TripComputer _trip;
   int? _promptedUpdateVersion;
 
   EvBleController get ble => widget.ble;
@@ -41,6 +43,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     _wheelCircumferenceMm = ValueNotifier<int>(kCarDefaultWheelCircumferenceMm);
+    _trip = TripComputer(ble: ble, wheelCircumferenceMm: _wheelCircumferenceMm);
     _diagnosticUploader = DiagnosticUploader();
     _appUpdater = AppUpdater();
     _appUpdater.addListener(_onUpdaterChanged);
@@ -48,6 +51,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     ble.start();
     unawaited(_loadWheelCalibration());
     unawaited(_startTestLog());
+    unawaited(_trip.start());
     unawaited(_diagnosticUploader.start());
     unawaited(_appUpdater.start());
   }
@@ -74,6 +78,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _appUpdater.removeListener(_onUpdaterChanged);
     _appUpdater.dispose();
+    _trip.dispose();
     _wheelCircumferenceMm.dispose();
     _diagnosticUploader.dispose();
     ble.dispose();
@@ -124,6 +129,8 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
             CarDashboardPage(
               ble: ble,
               wheelCircumferenceMm: _wheelCircumferenceMm,
+              trip: _trip,
+              appUpdater: _appUpdater,
               onOpenSettings: () => _selectTab(1),
             ),
             CarSettingsPage(

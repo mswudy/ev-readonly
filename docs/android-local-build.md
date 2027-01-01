@@ -69,7 +69,7 @@ flutter build apk --release --dart-define-from-file=C:/dev/android-keys/diag-upl
 build\app\outputs\flutter-apk\app-release.apk
 ```
 
-当前本地构建（2027-01-01，0.9.1+30，含后胎 110/70-12 → 默认 1402 mm、诊断日志上传到 N1、凌博控制器会话修复、安卓彦阳 BMS 高优先级连接与无响应写、应用内 N1 更新器及更新事件日志）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.6MB)`，53,044,630 字节，SHA-256 `783dfb91e1cab9ca2446a3b68138b9b94929ea24012a70cf6b4eb6c567fd2a10`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。已核对编译后的 `libapp.so` 含上传令牌与更新器文案，且 App 的 `DiagnosticUploader` 已通过真实 HTTPS 上传到 N1 并用 `/evlogs/latest` 读回校验。
+当前本地构建（2027-01-02，0.9.1+31，含后胎 110/70-12 → 默认 1402 mm、诊断日志上传到 N1、凌博控制器会话修复、安卓彦阳 BMS 高优先级连接与无响应写、应用内 N1 更新器及更新事件日志、四页新仪表（总览/电池/电机/行程））：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.8MB)`，53,290,594 字节，SHA-256 `658dad8e2465accddc9847eaa07dd4e0873d00baa6ce5b2c56ddbc72f1aba6dd`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。已核对编译后的 `libapp.so` 含上传令牌与更新器文案，且 App 的 `DiagnosticUploader` 已通过真实 HTTPS 上传到 N1 并用 `/evlogs/latest` 读回校验。
 
 ### BLE 连接修复记录（2027-01-01 真机日志定位）
 
@@ -129,15 +129,17 @@ Invoke-RestMethod -Uri 'https://pc.tajiaozaizai.top/evlogs/latest?device=android
 - 发布命令（本机执行，会自动校验 aapt2 versionCode、SHA-256，并回读 HTTPS 元数据与下载校验）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\上汤芥菜\Documents\deepseek-harness\default-workspace\.tools\publish_ev_update.ps1 `
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\dev\ev-tools\publish_ev_update.ps1 `
   -Apk C:\dev\ev-readonly-android\build\app\outputs\flutter-apk\app-release.apk `
-  -VersionCode 29 -VersionName 0.9.1 `
-  -Notes "1. ... 2. ..."
+  -VersionCode 32 -VersionName 0.9.1 `
+  -NotesFile C:\dev\ev-tools\notes-32.txt
 ```
+
+说明：`C:\dev\ev-tools\publish_ev_update.ps1` 是工作区 `.tools\publish_ev_update.ps1` 的 ASCII 路径副本（同一逻辑），配 ASCII 路径的 N1 私钥 `C:\dev\ev-tools\n1_keys\id_ed25519`（已用 `icacls` 去掉 Users 权限）。用脚本参数直接传中文 Notes 时，从自动化终端经 `powershell.exe -File` 可能出现编码乱码或中文路径被破坏，所以推荐把更新说明写成 UTF-8 文件用 `-NotesFile` 传入；另外脚本里对 ssh/scp 使用 `$ErrorActionPreference='Continue'` 并显式检查 `$LASTEXITCODE`（Windows PowerShell 会把 ssh 的 stderr 警告当成终止错误）。
 
 - 引导下载（仅用于还没装更新器的旧包，如 0.9.1+26）：N1 `/etc/evlogs/bootstrap-key` 是一个随机 32 字符的下载能力密钥，`GET /evlogs/app/b/<key>` 无需 Bearer 即可下载当前发布的 APK（只返回 APK，不开放日志）；本机密钥在 `C:\dev\android-keys\ev-bootstrap-key.txt`。手机浏览器打开 `https://pc.tajiaozaizai.top/evlogs/app/b/<key>` 即可下载安装一次，装上 0.9.1+28 后就由应用内更新接管。验证完成后已执行 `rm /etc/evlogs/bootstrap-key` 关闭该入口；以后需要引导新设备时再把本机密钥 `scp` 回该路径（属主 root:evlogs，0640）即可。
 - 注意：只有已安装 **0.9.1+28 或更高**的包才带更新器，所以 +28 用 adb 或上述引导链接安装一次；之后的新版本都可以通过 N1 更新。手机在家用 Wi-Fi 下无法解析 `pc.tajiaozaizai.top`（日志上传也有同样限制），检查更新/下载请用移动数据；在外面测试时不受影响。
-- 发布历史与真机状态：0.9.1+28 是第一个带更新器的版本，已通过 adb 装到手机（versionCode 28 校验通过、无崩溃）；设置页「应用更新」已显示，应用内检查在手机家宽 Wi-Fi 下正确报告“检查更新失败：网络或服务器不可用”（该 Wi-Fi 的 DNS 无法解析域名；PC 能解析是因为走了 223.5.5.5 等 DNS，手机用的是路由器 DNS）。随后发布过的 +29（仅版本号 +1 的验证包）已被 +30 取代；当前 N1 最新版是 **0.9.1+30**（与 +28 功能相同，另加更新事件写入测试记录：检查/下载校验/调起安装器的结果都会进 `[update]` 日志并随自动上传到 N1）。手机端 OTA 的下载与系统安装尚未走完（测试时临时关闭手机 Wi-Fi 后蜂窝室内无服务）；下次在外面有移动数据时，打开 App 应看到“发现新版本 0.9.1+30”，点“去更新”/进入设置“应用更新”→“下载并安装”→允许安装未知应用→系统确认安装，即可完成端到端验证。
+- 发布历史与真机状态：0.9.1+28 是第一个带更新器的版本，已通过 adb 装到手机；+29/+30 为更新器验证/日志版本，已被 +31 取代。**当前 N1 最新版是 0.9.1+31**：新四页仪表（总览/电池/电机/行程）已实现并通过 adb 装到手机（versionCode 31 校验通过、无崩溃；真机竖屏/横屏截图与页面切换检查无溢出）。手机端 OTA 的“下载 APK→系统确认安装”整段仍未在真机走完（家宽 Wi-Fi 的 DNS 无法解析域名、室内蜂窝无服务）；下次在外面有移动数据时，打开 App 应显示“发现新版本 …”，点“去更新”/进入设置“应用更新”→“下载并安装”→允许安装未知应用→系统确认安装即可完成端到端验证。更新事件（检查/下载校验/调起安装器）从 +30 起写入测试记录 `[update]` 并随日志上传到 N1，便于远程排查。
 
 ## 安装到已连接的安卓手机
 

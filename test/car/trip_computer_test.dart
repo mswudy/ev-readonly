@@ -1,0 +1,320 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:evreadonly/car/trip_computer.dart';
+
+import 'fake_car_ble.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
+
+  test(
+    'integrates distance, moving time and energy from fresh samples',
+    () async {
+      var now = DateTime(2027, 1, 2, 10, 0, 0);
+      final ble = FakeCarBle(
+        bms: sampleBms(updatedAt: now),
+        controller: sampleController(updatedAt: now),
+      );
+      final wheel = ValueNotifier<int>(1402);
+      final trip = TripComputer(
+        ble: ble,
+        wheelCircumferenceMm: wheel,
+        autoTick: false,
+        clock: () => now,
+      );
+      addTearDown(() {
+        trip.dispose();
+        wheel.dispose();
+      });
+      await trip.start();
+
+      for (var i = 0; i < 60; i++) {
+        now = now.add(const Duration(seconds: 1));
+        ble.bmsValue = sampleBms(updatedAt: now);
+        ble.controllerValue = sampleController(updatedAt: now);
+        trip.tick();
+      }
+
+      // 1000 rpm × 1402 mm → 84.12 km/h → 1.402 km in 60 s.
+      expect(trip.sessionDistanceKm, closeTo(1.402, 0.01));
+      expect(trip.todayDistanceKm, closeTo(1.402, 0.01));
+      expect(trip.sessionMovingMs, 60000);
+      expect(trip.sessionMovingTime, const Duration(minutes: 1));
+      expect(trip.sessionAvgSpeedKmh, closeTo(84.12, 0.2));
+      expect(trip.sessionMaxSpeedKmh, closeTo(84.12, 0.01));
+      expect(trip.sessionEnergyWh, closeTo(13.083, 0.02));
+      expect(trip.todayEnergyWh, closeTo(13.083, 0.02));
+      expect(trip.sessionDistanceText, '1.40 km');
+      expect(trip.sessionDurationText, '1 分');
+      expect(trip.sessionEnergyText, '13 Wh');
+      expect(trip.sessionWhPerKmText, '9.3 Wh/km');
+      // Under 2 km the learned consumption is not trusted yet.
+      expect(trip.measuredWhPerKm, isNull);
+      expect(trip.measuredConsumptionText, '--');
+    },
+  );
+
+  test(
+    'measured consumption becomes available after 2 km and feeds the range',
+    () async {
+      var now = DateTime(2027, 1, 2, 10, 0, 0);
+      final ble = FakeCarBle(
+        bms: sampleBms(updatedAt: now),
+        controller: sampleController(updatedAt: now),
+      );
+      final wheel = ValueNotifier<int>(1402);
+      final trip = TripComputer(
+        ble: ble,
+        wheelCircumferenceMm: wheel,
+        autoTick: false,
+        clock: () => now,
+      );
+      addTearDown(() {
+        trip.dispose();
+        wheel.dispose();
+      });
+      await trip.start();
+
+      for (var i = 0; i < 120; i++) {
+        now = now.add(const Duration(seconds: 1));
+        ble.bmsValue = sampleBms(updatedAt: now);
+        ble.controllerValue = sampleController(updatedAt: now);
+        trip.tick();
+      }
+
+      expect(trip.todayDistanceKm, greaterThan(2.0));
+      // 785 W at 84.12 km/h = 9.33 Wh/km.
+      expect(trip.measuredWhPerKm, closeTo(9.33, 0.05));
+      expect(trip.measuredConsumptionText, endsWith('Wh/km'));
+      expect(trip.todayDistanceText, '2.80 km');
+      expect(trip.todayAvgSpeedText, '84 km/h');
+      expect(trip.todayMaxSpeedText, '84 km/h');
+    },
+  );
+
+  test('gaps larger than 5 s are never counted as riding', () async {
+    var now = DateTime(2027, 1, 2, 10, 0, 0);
+    final ble = FakeCarBle(
+      bms: sampleBms(updatedAt: now),
+      controller: sampleController(updatedAt: now),
+    );
+    final wheel = ValueNotifier<int>(1402);
+    final trip = TripComputer(
+      ble: ble,
+      wheelCircumferenceMm: wheel,
+      autoTick: false,
+      clock: () => now,
+    );
+    addTearDown(() {
+      trip.dispose();
+      wheel.dispose();
+    });
+    await trip.start();
+
+    for (var i = 0; i < 5; i++) {
+      now = now.add(const Duration(seconds: 1));
+      ble.bmsValue = sampleBms(updatedAt: now);
+      ble.controllerValue = sampleController(updatedAt: now);
+      trip.tick();
+    }
+    final distanceBefore = trip.sessionDistanceKm;
+    final movingBefore = trip.sessionMovingMs;
+
+    // Ten seconds pass without ticks (background / blocked timer).
+    now = now.add(const Duration(seconds: 10));
+    ble.bmsValue = sampleBms(updatedAt: now);
+    ble.controllerValue = sampleController(updatedAt: now);
+    trip.tick();
+    expect(trip.sessionDistanceKm, distanceBefore);
+    expect(trip.sessionMovingMs, movingBefore);
+
+    // The next normal tick counts again.
+    now = now.add(const Duration(seconds: 1));
+    ble.bmsValue = sampleBms(updatedAt: now);
+    ble.controllerValue = sampleController(updatedAt: now);
+    trip.tick();
+    expect(trip.sessionDistanceKm, greaterThan(distanceBefore));
+  });
+
+  test('stale readings do not accumulate energy and a stale controller does not add distance', () async {
+    var now = DateTime(2027, 1, 2, 10, 0, 0);
+    final ble = FakeCarBle(
+      bms: sampleBms(updatedAt: now),
+      controller: sampleController(updatedAt: now),
+    );
+    final wheel = ValueNotifier<int>(1402);
+    final trip = TripComputer(
+      ble: ble,
+      wheelCircumferenceMm: wheel,
+      autoTick: false,
+      clock: () => now,
+    );
+    addTearDown(() {
+      trip.dispose();
+      wheel.dispose();
+    });
+    await trip.start();
+
+    for (var i = 0; i < 2; i++) {
+      now = now.add(const Duration(seconds: 1));
+      ble.bmsValue = sampleBms(updatedAt: now);
+      ble.controllerValue = sampleController(updatedAt: now);
+      trip.tick();
+    }
+    final energyBefore = trip.sessionEnergyWh;
+    final distanceBefore = trip.sessionDistanceKm;
+
+    // Only the BMS is stale now: speed still counts, energy does not.
+    now = now.add(const Duration(seconds: 1));
+    ble.bmsValue = sampleBms(
+      updatedAt: now.subtract(const Duration(seconds: 10)),
+    );
+    ble.controllerValue = sampleController(updatedAt: now);
+    trip.tick();
+    expect(trip.sessionEnergyWh, energyBefore);
+    expect(trip.sessionDistanceKm, greaterThan(distanceBefore));
+
+    // Both stale: nothing changes.
+    final d = trip.sessionDistanceKm;
+    final e = trip.sessionEnergyWh;
+    now = now.add(const Duration(seconds: 1));
+    ble.bmsValue = sampleBms(
+      updatedAt: now.subtract(const Duration(seconds: 20)),
+    );
+    ble.controllerValue = sampleController(
+      updatedAt: now.subtract(const Duration(seconds: 10)),
+    );
+    trip.tick();
+    expect(trip.sessionDistanceKm, d);
+    expect(trip.sessionEnergyWh, e);
+  });
+
+  test('resetSession keeps today, resetToday clears both', () async {
+    var now = DateTime(2027, 1, 2, 10, 0, 0);
+    final ble = FakeCarBle(
+      bms: sampleBms(updatedAt: now),
+      controller: sampleController(updatedAt: now),
+    );
+    final wheel = ValueNotifier<int>(1402);
+    final trip = TripComputer(
+      ble: ble,
+      wheelCircumferenceMm: wheel,
+      autoTick: false,
+      clock: () => now,
+    );
+    addTearDown(() {
+      trip.dispose();
+      wheel.dispose();
+    });
+    await trip.start();
+
+    for (var i = 0; i < 10; i++) {
+      now = now.add(const Duration(seconds: 1));
+      ble.bmsValue = sampleBms(updatedAt: now);
+      ble.controllerValue = sampleController(updatedAt: now);
+      trip.tick();
+    }
+    expect(trip.sessionDistanceKm, greaterThan(0));
+    expect(trip.todayDistanceKm, closeTo(trip.sessionDistanceKm, 1e-9));
+
+    trip.resetSession();
+    expect(trip.sessionDistanceKm, 0);
+    expect(trip.sessionMovingMs, 0);
+    expect(trip.sessionEnergyWh, 0);
+    expect(trip.todayDistanceKm, greaterThan(0));
+
+    now = now.add(const Duration(seconds: 1));
+    ble.bmsValue = sampleBms(updatedAt: now);
+    ble.controllerValue = sampleController(updatedAt: now);
+    trip.tick();
+    final todayAfterOneTick = trip.todayDistanceKm;
+    expect(todayAfterOneTick, greaterThan(0));
+    expect(trip.sessionDistanceKm, greaterThan(0));
+
+    trip.resetToday();
+    expect(trip.todayDistanceKm, 0);
+    expect(trip.sessionDistanceKm, 0);
+    expect(trip.todayEnergyWh, 0);
+    expect(trip.sessionMovingMs, 0);
+  });
+
+  test('crossing local midnight starts a new daily bucket', () async {
+    var now = DateTime(2027, 1, 2, 23, 59, 50);
+    final ble = FakeCarBle(
+      bms: sampleBms(updatedAt: now),
+      controller: sampleController(updatedAt: now),
+    );
+    final wheel = ValueNotifier<int>(1402);
+    final trip = TripComputer(
+      ble: ble,
+      wheelCircumferenceMm: wheel,
+      autoTick: false,
+      clock: () => now,
+    );
+    addTearDown(() {
+      trip.dispose();
+      wheel.dispose();
+    });
+    await trip.start();
+
+    for (var i = 0; i < 15; i++) {
+      now = now.add(const Duration(seconds: 1));
+      ble.bmsValue = sampleBms(updatedAt: now);
+      ble.controllerValue = sampleController(updatedAt: now);
+      trip.tick();
+    }
+    // Ticks 1–9 are before midnight; tick 10 lands on 00:00:00 and resets the
+    // daily bucket, so today holds ticks 10–15 (6 s) while the session keeps
+    // all 15 seconds.
+    expect(trip.todayDistanceKm, closeTo(6 * 84.12 / 3600, 0.01));
+    expect(trip.sessionDistanceKm, closeTo(15 * 84.12 / 3600, 0.02));
+  });
+
+  test('persisted daily totals are loaded by a new instance', () async {
+    var now = DateTime(2027, 1, 2, 10, 0, 0);
+    final ble = FakeCarBle(
+      bms: sampleBms(updatedAt: now),
+      controller: sampleController(updatedAt: now),
+    );
+    final wheel = ValueNotifier<int>(1402);
+    final trip = TripComputer(
+      ble: ble,
+      wheelCircumferenceMm: wheel,
+      autoTick: false,
+      clock: () => now,
+    );
+    await trip.start();
+    for (var i = 0; i < 8; i++) {
+      now = now.add(const Duration(seconds: 1));
+      ble.bmsValue = sampleBms(updatedAt: now);
+      ble.controllerValue = sampleController(updatedAt: now);
+      trip.tick();
+    }
+    final savedDistance = trip.todayDistanceKm;
+    final savedEnergy = trip.todayEnergyWh;
+    trip.dispose();
+    // Let the unawaited SharedPreferences write from dispose() finish.
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    final second = TripComputer(
+      ble: ble,
+      wheelCircumferenceMm: wheel,
+      autoTick: false,
+      clock: () => now,
+    );
+    addTearDown(() {
+      second.dispose();
+      wheel.dispose();
+    });
+    await second.start();
+    expect(second.todayDistanceKm, closeTo(savedDistance, 1e-9));
+    expect(second.todayEnergyWh, closeTo(savedEnergy, 1e-9));
+    expect(second.sessionDistanceKm, 0);
+  });
+}

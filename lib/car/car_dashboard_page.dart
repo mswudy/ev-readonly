@@ -1,51 +1,494 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ble/ev_ble_controller.dart';
-import '../protocol/lingbo_protocol.dart';
-import '../protocol/yanyang_protocol.dart';
 import '../ui/app_theme.dart';
-import '../ui/ride_page.dart' show LiveReadingsCard;
-import 'car_metrics.dart';
+import 'app_updater.dart';
+import 'car_telemetry.dart';
+import 'trip_computer.dart';
 
-/// Offline Android car dashboard.
+/// Local-first Android car dashboard.
 ///
-/// This page intentionally knows nothing about the cloud: its only inputs are
-/// the two BLE controllers and the local wheel-calibration preference. It
-/// renders a portrait one-screen instrument or a horizontal car layout, both
-/// from the same live readings.
-class CarDashboardPage extends StatelessWidget {
+/// Four sub-pages live inside the "riding" tab: overview, battery, motor and
+/// trip. The original vehicle dash already shows speed/time, so the overview
+/// puts the EV-only information (SOC, range, power) first and keeps speed,
+/// gear and RPM as one small secondary line. Only BLE readings and local
+/// preferences are used; no cloud controller is imported.
+class CarDashboardPage extends StatefulWidget {
   const CarDashboardPage({
     super.key,
     required this.ble,
     required this.wheelCircumferenceMm,
+    required this.trip,
+    this.appUpdater,
     this.onOpenSettings,
   });
 
   final EvBleController ble;
   final ValueListenable<int> wheelCircumferenceMm;
+  final TripComputer trip;
+  final AppUpdater? appUpdater;
   final VoidCallback? onOpenSettings;
 
   @override
+  State<CarDashboardPage> createState() => _CarDashboardPageState();
+}
+
+class _CarDashboardPageState extends State<CarDashboardPage> {
+  static const String _prefsPage = 'ev_dashboard_page';
+  static const List<String> _pageLabels = <String>['总览', '电池', '电机', '行程'];
+
+  final PageController _controller = PageController();
+  int _page = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_restorePage());
+  }
+
+  Future<void> _restorePage() async {
+    int? saved;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      saved = prefs.getInt(_prefsPage);
+    } catch (_) {
+      // Fall back to the overview when storage is unavailable.
+    }
+    if (!mounted || saved == null || saved < 0 || saved >= _pageLabels.length) {
+      return;
+    }
+    if (saved != _page) {
+      setState(() => _page = saved!);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_controller.hasClients) return;
+      if (_controller.page?.round() != _page) {
+        _controller.jumpToPage(_page);
+      }
+    });
+  }
+
+  Future<void> _savePage(int page) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_prefsPage, page);
+    } catch (_) {
+      // Page memory is a convenience only.
+    }
+  }
+
+  void _selectPage(int index) {
+    if (index < 0 || index >= _pageLabels.length || index == _page) return;
+    setState(() => _page = index);
+    unawaited(_savePage(index));
+    if (_controller.hasClients) {
+      unawaited(
+        _controller.animateToPage(
+          index,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final updater = widget.appUpdater;
     return AnimatedBuilder(
-      animation: Listenable.merge([ble, wheelCircumferenceMm]),
-      builder: (context, _) => LayoutBuilder(
-        builder: (context, constraints) {
-          final landscape = constraints.maxWidth > constraints.maxHeight;
-          return landscape
-              ? _buildLandscape(context, constraints)
-              : _buildPortrait(context, constraints);
-        },
+      animation: Listenable.merge(<Listenable>[
+        widget.ble,
+        widget.wheelCircumferenceMm,
+        widget.trip,
+        ?updater,
+      ]),
+      builder: (context, _) {
+        final telemetry = CarTelemetry.from(
+          ble: widget.ble,
+          wheelCircumferenceMm: widget.wheelCircumferenceMm.value,
+          measuredWhPerKm: widget.trip.measuredWhPerKm,
+        );
+        final alarms = telemetry.alarms;
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final landscape = constraints.maxWidth > constraints.maxHeight;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _StatusStrip(
+                  telemetry: telemetry,
+                  appUpdater: updater,
+                  onUpdateTap: widget.onOpenSettings,
+                ),
+                _PagePills(
+                  labels: _pageLabels,
+                  page: _page,
+                  onSelected: _selectPage,
+                ),
+                if (alarms.isNotEmpty) _AlarmBanner(alarms: alarms),
+                Expanded(
+                  child: PageView(
+                    controller: _controller,
+                    onPageChanged: (index) {
+                      if (index == _page) return;
+                      setState(() => _page = index);
+                      unawaited(_savePage(index));
+                    },
+                    children: [
+                      _OverviewPage(
+                        telemetry: telemetry,
+                        landscape: landscape,
+                        onOpenSettings: widget.onOpenSettings,
+                      ),
+                      _BatteryPage(
+                        telemetry: telemetry,
+                        trip: widget.trip,
+                        landscape: landscape,
+                      ),
+                      _MotorPage(telemetry: telemetry, landscape: landscape),
+                      _TripPage(
+                        telemetry: telemetry,
+                        trip: widget.trip,
+                        landscape: landscape,
+                      ),
+                    ],
+                  ),
+                ),
+                const _CarFooter(),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+// --------------------------------------------------------------- status bar
+
+class _StatusStrip extends StatelessWidget {
+  const _StatusStrip({
+    required this.telemetry,
+    required this.appUpdater,
+    required this.onUpdateTap,
+  });
+
+  final CarTelemetry telemetry;
+  final AppUpdater? appUpdater;
+  final VoidCallback? onUpdateTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final updater = appUpdater;
+    final info = updater?.info;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.lg,
+        AppSpace.sm,
+        AppSpace.lg,
+        AppSpace.xs,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                _LinkChip(label: '保护板', state: telemetry.bmsLink),
+                _LinkChip(label: '控制器', state: telemetry.controllerLink),
+              ],
+            ),
+          ),
+          if (updater != null &&
+              updater.hasUpdate &&
+              info != null &&
+              updater.configured)
+            InkWell(
+              onTap: onUpdateTap,
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.system_update_rounded,
+                      size: 14,
+                      color: theme.colorScheme.onPrimaryContainer,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      '新版本 ›',
+                      style: TextStyle(
+                        color: theme.colorScheme.onPrimaryContainer,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
+}
 
-  Widget _buildPortrait(BuildContext context, BoxConstraints constraints) {
-    final v = _ViewData.from(ble, wheelCircumferenceMm.value);
-    final minHeight = math.max(0.0, constraints.maxHeight - 12);
+class _LinkChip extends StatelessWidget {
+  const _LinkChip({required this.label, required this.state});
+
+  final String label;
+  final CarLinkState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color color = switch (state) {
+      CarLinkState.live =>
+        isDark ? const Color(0xFF5DD487) : const Color(0xFF1F8F4E),
+      CarLinkState.connecting =>
+        isDark ? const Color(0xFFFFB454) : const Color(0xFFB26A00),
+      CarLinkState.stale =>
+        isDark ? const Color(0xFFFF6B5E) : const Color(0xFFC62828),
+      CarLinkState.offline => scheme.outline,
+    };
+    return Semantics(
+      label: '$label ${state.label}',
+      excludeSemantics: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            '$label${state.label}',
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PagePills extends StatelessWidget {
+  const _PagePills({
+    required this.labels,
+    required this.page,
+    required this.onSelected,
+  });
+
+  final List<String> labels;
+  final int page;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.lg,
+        AppSpace.xs,
+        AppSpace.lg,
+        AppSpace.sm,
+      ),
+      child: Row(
+        children: List<Widget>.generate(labels.length, (index) {
+          final selected = index == page;
+          return Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(
+                left: index == 0 ? 0 : 3,
+                right: index == labels.length - 1 ? 0 : 3,
+              ),
+              child: Semantics(
+                button: true,
+                selected: selected,
+                label: '${labels[index]}页',
+                excludeSemantics: true,
+                child: InkWell(
+                  onTap: () => onSelected(index),
+                  borderRadius: BorderRadius.circular(999),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    height: 46,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? scheme.primary
+                          : scheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      labels[index],
+                      style: TextStyle(
+                        color: selected
+                            ? scheme.onPrimary
+                            : scheme.onSurfaceVariant,
+                        fontSize: 14.5,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+}
+
+class _AlarmBanner extends StatelessWidget {
+  const _AlarmBanner({required this.alarms});
+
+  final List<CarAlarm> alarms;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final severe = alarms.any((alarm) => alarm.severe);
+    final color = severe
+        ? (isDark ? const Color(0xFFFF6B5E) : const Color(0xFFC62828))
+        : (isDark ? const Color(0xFFFFB454) : const Color(0xFFB26A00));
+    final message = alarms.map((alarm) => alarm.message).join('；');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.lg,
+        0,
+        AppSpace.lg,
+        AppSpace.sm,
+      ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: color.withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Icon(Icons.warning_amber_rounded, color: color, size: 18),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Semantics(
+                liveRegion: true,
+                label: message,
+                excludeSemantics: true,
+                child: Text(
+                  message,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ------------------------------------------------------------------ overview
+
+class _OverviewPage extends StatelessWidget {
+  const _OverviewPage({
+    required this.telemetry,
+    required this.landscape,
+    required this.onOpenSettings,
+  });
+
+  final CarTelemetry telemetry;
+  final bool landscape;
+  final VoidCallback? onOpenSettings;
+
+  List<Widget> _tiles() => <Widget>[
+    _MetricTile(label: '电池总压', value: telemetry.packVoltageText),
+    _MetricTile(label: '电池电流', value: telemetry.packCurrentText),
+    _MetricTile(label: '单体压差', value: telemetry.cellDeltaText),
+    _MetricTile(label: 'MOS 温度', value: telemetry.mosTemperatureText),
+    _MetricTile(label: '控制器温度', value: telemetry.controllerTemperatureText),
+    _MetricTile(label: '电机温度', value: telemetry.motorTemperatureText),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    if (landscape) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpace.md,
+          AppSpace.xs,
+          AppSpace.lg,
+          AppSpace.xs,
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              flex: 11,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: _EnergyHero(telemetry: telemetry, landscape: true),
+                  ),
+                  const SizedBox(height: AppSpace.sm),
+                  _SmallSpeedLine(telemetry: telemetry),
+                ],
+              ),
+            ),
+            const SizedBox(width: AppSpace.md),
+            Expanded(
+              flex: 12,
+              child: SingleChildScrollView(
+                child: telemetry.hasSavedOrLive
+                    ? _MetricGrid(tiles: _tiles(), columns: 2)
+                    : _CarEmptyCard(onOpenSettings: onOpenSettings),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(
         AppSpace.lg,
@@ -53,293 +496,702 @@ class CarDashboardPage extends StatelessWidget {
         AppSpace.lg,
         AppSpace.sm,
       ),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: minHeight),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AppScreenTitle(title: '车况', subtitle: v.subtitle),
-            const SizedBox(height: AppSpace.sm),
-            _CarHeroCard(data: v, landscape: false),
-            const SizedBox(height: AppSpace.md),
-            if (v.hasVehicle)
-              v.liveCard()
-            else
-              _CarEmptyCard(onOpenSettings: onOpenSettings),
-            const SizedBox(height: AppSpace.md),
-            const _CarFooter(),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLandscape(BuildContext context, BoxConstraints constraints) {
-    final v = _ViewData.from(ble, wheelCircumferenceMm.value);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpace.md,
-        AppSpace.xs,
-        AppSpace.lg,
-        AppSpace.xs,
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Text(
-                '车况',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.3,
-                ),
-              ),
-              const SizedBox(width: AppSpace.sm),
-              Expanded(
-                child: Text(
-                  v.subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(fontSize: 12.5),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpace.xs),
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  flex: 11,
-                  child: _CarHeroCard(data: v, landscape: true),
-                ),
-                const SizedBox(width: AppSpace.md),
-                Expanded(
-                  flex: 12,
-                  child: v.hasVehicle
-                      ? Align(
-                          alignment: Alignment.center,
-                          child: SingleChildScrollView(child: v.liveCard()),
-                        )
-                      : _CarEmptyCard(onOpenSettings: onOpenSettings),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppSpace.xs),
-          const _CarFooter(),
+          _EnergyHero(telemetry: telemetry, landscape: false),
+          const SizedBox(height: AppSpace.sm),
+          _SmallSpeedLine(telemetry: telemetry),
+          const SizedBox(height: AppSpace.sm),
+          if (telemetry.hasSavedOrLive)
+            _MetricGrid(tiles: _tiles(), columns: 2)
+          else
+            _CarEmptyCard(onOpenSettings: onOpenSettings),
         ],
       ),
     );
   }
 }
 
-class _ViewData {
-  const _ViewData({
-    required this.bms,
-    required this.controller,
-    required this.bmsPhase,
-    required this.controllerPhase,
-    required this.bmsName,
-    required this.controllerName,
-    required this.speedKmh,
-    required this.powerWatts,
-    required this.socPercent,
-    required this.rangeKm,
-    required this.hasSavedOrLive,
-  });
+class _EnergyHero extends StatelessWidget {
+  const _EnergyHero({required this.telemetry, required this.landscape});
 
-  factory _ViewData.from(EvBleController ble, int wheelCircumferenceMm) {
-    final bmsOnline =
-        ble.bmsPhase == LinkPhase.active || ble.bmsPhase == LinkPhase.connected;
-    final controllerOnline =
-        ble.controllerPhase == LinkPhase.active ||
-        ble.controllerPhase == LinkPhase.connected;
-    final bms = bmsOnline ? ble.bmsReading : null;
-    final controller = controllerOnline ? ble.controllerReading : null;
-    final hasSavedOrLive =
-        bms != null ||
-        controller != null ||
-        ble.bmsWanted ||
-        ble.controllerWanted ||
-        ble.bmsId != null ||
-        ble.controllerId != null;
-    return _ViewData(
-      bms: bms,
-      controller: controller,
-      bmsPhase: ble.bmsPhase,
-      controllerPhase: ble.controllerPhase,
-      bmsName: ble.bmsName,
-      controllerName: ble.controllerName,
-      speedKmh: carSpeedKmh(
-        rpm: controller?.rpm,
-        wheelCircumferenceMm: wheelCircumferenceMm,
-      ),
-      powerWatts: carPowerWatts(bms: bms, controller: controller),
-      socPercent: bms?.socPercent,
-      rangeKm: carEstimatedRangeKm(
-        socPercent: bms?.socPercent,
-        packVoltageVolts: bms?.packVoltageVolts,
-        designCapacityAh: bms?.designCapacityAh,
-      ),
-      hasSavedOrLive: hasSavedOrLive,
-    );
-  }
-
-  final YanyangBReading? bms;
-  final LingboRealtimeReading? controller;
-  final LinkPhase bmsPhase;
-  final LinkPhase controllerPhase;
-  final String? bmsName;
-  final String? controllerName;
-  final double? speedKmh;
-  final double? powerWatts;
-  final int? socPercent;
-  final double? rangeKm;
-  final bool hasSavedOrLive;
-
-  bool get hasVehicle => hasSavedOrLive;
-
-  String get bmsStatus =>
-      bms != null ? '实时' : (bmsPhase == LinkPhase.connecting ? '连接中' : '未连接');
-
-  String get controllerStatus => controller != null
-      ? '实时'
-      : (controllerPhase == LinkPhase.connecting ? '连接中' : '未连接');
-
-  String get _linkStatus {
-    if (bms != null && controller != null) return '双链路实时';
-    if (bms != null) return '保护板实时';
-    if (controller != null) return '控制器实时';
-    if (bmsPhase == LinkPhase.connecting ||
-        controllerPhase == LinkPhase.connecting) {
-      return '正在连接';
-    }
-    if (hasSavedOrLive) return '等待连接';
-    return '离线车机';
-  }
-
-  String get subtitle {
-    final updated = <DateTime>[
-      if (bms != null) bms!.updatedAt,
-      if (controller != null) controller!.updatedAt,
-    ]..sort();
-    if (updated.isNotEmpty) {
-      final t = updated.last.toLocal();
-      String two(int n) => n.toString().padLeft(2, '0');
-      return '本地实时 · 更新 ${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
-    }
-    return hasSavedOrLive ? '本地车机 · 等待蓝牙数据' : '离线车机 · 只读本地数据';
-  }
-
-  String get rangeSource => rangeKm == null ? '数据不足' : '按默认电耗';
-
-  LiveReadingsCard liveCard() => LiveReadingsCard(
-    bms: bms,
-    controller: controller,
-    bmsName: bmsName,
-    controllerName: controllerName,
-    bmsStatus: bmsStatus,
-    controllerStatus: controllerStatus,
-  );
-
-  String get statusLabel => _linkStatus;
-}
-
-class _CarHeroCard extends StatelessWidget {
-  const _CarHeroCard({required this.data, required this.landscape});
-
-  final _ViewData data;
+  final CarTelemetry telemetry;
   final bool landscape;
 
   @override
   Widget build(BuildContext context) {
-    final soc = data.socPercent;
-    final socFraction = soc == null ? null : (soc.clamp(0, 100) / 100.0);
-    final socColor = (soc != null && soc <= 20) ? kHeroWarning : kHeroAccent;
-    final speedText = carSpeedText(data.speedKmh);
-    final speedLabel = speedText == '--' ? '时速未知' : '时速 $speedText 公里每小时';
-    final speedBlock = Semantics(
-      label: speedLabel,
+    final soc = telemetry.socPercent;
+    final socFraction = soc == null
+        ? null
+        : (soc.clamp(0, 100) / 100.0).toDouble();
+    final socColor = (soc != null && soc <= kCarLowSocWarnPercent)
+        ? kHeroWarning
+        : kHeroAccent;
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+        landscape ? 14 : 18,
+        landscape ? 10 : 16,
+        landscape ? 14 : 18,
+        landscape ? 10 : 16,
+      ),
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[kHeroStart, kHeroEnd],
+        ),
+        borderRadius: BorderRadius.all(Radius.circular(28)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          _SocRing(
+            fraction: socFraction,
+            color: socColor,
+            size: landscape ? 104 : 132,
+            label: soc == null ? '--' : '${soc.clamp(0, 100)}%',
+          ),
+          SizedBox(width: landscape ? 14 : 18),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _HeroStat(
+                  label: '预计续航',
+                  value: telemetry.rangeText,
+                  hint: telemetry.rangeSource,
+                  compact: landscape,
+                ),
+                SizedBox(height: landscape ? 6 : 10),
+                _HeroStat(
+                  label: '实时功率',
+                  value: telemetry.powerText,
+                  hint: telemetry.powerSource == null
+                      ? (telemetry.powerWatts == null ? '数据不足' : null)
+                      : '来自${telemetry.powerSource}',
+                  compact: landscape,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeroStat extends StatelessWidget {
+  const _HeroStat({
+    required this.label,
+    required this.value,
+    this.hint,
+    this.compact = false,
+  });
+
+  final String label;
+  final String value;
+  final String? hint;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: '$label $value${hint == null ? '' : '，$hint'}',
       excludeSemantics: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            '时速',
+            label,
             style: const TextStyle(
               color: kHeroMuted,
-              fontSize: 13,
+              fontSize: 12,
               fontWeight: FontWeight.w600,
-              letterSpacing: 0.4,
             ),
           ),
           const SizedBox(height: 2),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: TextStyle(
+                color: kHeroText,
+                fontSize: compact ? 24 : 28,
+                height: 1.05,
+                fontWeight: FontWeight.w800,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          if (hint != null)
+            Text(
+              hint!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: kHeroMuted,
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SmallSpeedLine extends StatelessWidget {
+  const _SmallSpeedLine({required this.telemetry});
+
+  final CarTelemetry telemetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Semantics(
+        label:
+            '车速 ${telemetry.speedText} 公里每小时，挡位 ${telemetry.gearText}，转速 ${telemetry.rpmText}',
+        excludeSemantics: true,
+        child: Text(
+          telemetry.secondaryLine,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: theme.colorScheme.onSurfaceVariant,
+            fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Fixed two-column grid of metric tiles. Kept as rows (instead of a nested
+/// GridView) so it can live inside a scroll view without unbounded height.
+class _MetricGrid extends StatelessWidget {
+  const _MetricGrid({required this.tiles, this.columns = 2});
+
+  final List<Widget> tiles;
+  final int columns;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <Widget>[];
+    for (var i = 0; i < tiles.length; i += columns) {
+      rows.add(
+        Padding(
+          padding: EdgeInsets.only(bottom: i + columns < tiles.length ? 8 : 0),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    speedText,
-                    style: TextStyle(
-                      color: kHeroText,
-                      fontSize: landscape ? 58 : 68,
-                      height: 0.95,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -2,
-                      fontFeatures: const <FontFeature>[
-                        FontFeature.tabularFigures(),
-                      ],
+              for (var j = 0; j < columns; j++) ...[
+                if (j > 0) const SizedBox(width: 8),
+                Expanded(
+                  child: i + j < tiles.length
+                      ? tiles[i + j]
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    return Column(mainAxisSize: MainAxisSize.min, children: rows);
+  }
+}
+
+class _MetricTile extends StatelessWidget {
+  const _MetricTile({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Semantics(
+      label: '$label $value',
+      excludeSemantics: true,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 64),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.6),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: scheme.onSurfaceVariant,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 2),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                maxLines: 1,
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontSize: 22,
+                  height: 1.05,
+                  fontWeight: FontWeight.w800,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ------------------------------------------------------------------- battery
+
+class _BatteryPage extends StatelessWidget {
+  const _BatteryPage({
+    required this.telemetry,
+    required this.trip,
+    required this.landscape,
+  });
+
+  final CarTelemetry telemetry;
+  final TripComputer trip;
+  final bool landscape;
+
+  List<Widget> _tiles() => <Widget>[
+    _MetricTile(label: '剩余 / 设计容量', value: telemetry.bmsCapacityText),
+    _MetricTile(label: 'SOH', value: telemetry.bmsSohText),
+    _MetricTile(label: '循环次数', value: telemetry.bmsCyclesText),
+    _MetricTile(label: 'MOS 温度', value: telemetry.mosTemperatureText),
+    _MetricTile(label: '告警', value: telemetry.alarmBitsText),
+    _MetricTile(label: '今日实测能耗', value: trip.todayEnergyText),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final cellCard = _CellCard(telemetry: telemetry);
+    final stats = _MetricGrid(tiles: _tiles(), columns: 2);
+    if (landscape) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpace.md,
+          AppSpace.xs,
+          AppSpace.lg,
+          AppSpace.xs,
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              flex: 11,
+              child: _BatteryHero(telemetry: telemetry, landscape: true),
+            ),
+            const SizedBox(width: AppSpace.md),
+            Expanded(
+              flex: 12,
+              child: SingleChildScrollView(
+                child: Column(
+                  children: [cellCard, const SizedBox(height: 10), stats],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.lg,
+        AppSpace.xs,
+        AppSpace.lg,
+        AppSpace.sm,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _BatteryHero(telemetry: telemetry, landscape: false),
+          const SizedBox(height: 10),
+          cellCard,
+          const SizedBox(height: 10),
+          stats,
+        ],
+      ),
+    );
+  }
+}
+
+class _BatteryHero extends StatelessWidget {
+  const _BatteryHero({required this.telemetry, required this.landscape});
+
+  final CarTelemetry telemetry;
+  final bool landscape;
+
+  @override
+  Widget build(BuildContext context) {
+    final soc = telemetry.socPercent;
+    final socFraction = soc == null
+        ? null
+        : (soc.clamp(0, 100) / 100.0).toDouble();
+    final socColor = (soc != null && soc <= kCarLowSocWarnPercent)
+        ? kHeroWarning
+        : kHeroAccent;
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+        landscape ? 14 : 18,
+        landscape ? 10 : 16,
+        landscape ? 14 : 18,
+        landscape ? 10 : 16,
+      ),
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[kHeroStart, kHeroEnd],
+        ),
+        borderRadius: BorderRadius.all(Radius.circular(28)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          _SocRing(
+            fraction: socFraction,
+            color: socColor,
+            size: landscape ? 100 : 122,
+            label: soc == null ? '--' : '${soc.clamp(0, 100)}%',
+          ),
+          SizedBox(width: landscape ? 14 : 18),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text(
+                      '保护板',
+                      style: TextStyle(
+                        color: kHeroMuted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        telemetry.bms != null
+                            ? telemetry.bmsStateText
+                            : telemetry.bmsLink.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: kHeroText,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _HeroStat(
+                        label: '总压',
+                        value: telemetry.packVoltageText,
+                        compact: true,
+                      ),
+                    ),
+                    Expanded(
+                      child: _HeroStat(
+                        label: '电流',
+                        value: telemetry.packCurrentText,
+                        compact: true,
+                      ),
+                    ),
+                  ],
+                ),
+                if (telemetry.bmsName != null &&
+                    telemetry.bmsName!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    telemetry.bmsName!.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: kHeroMuted,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              const Padding(
-                padding: EdgeInsets.only(bottom: 8),
-                child: Text(
-                  'km/h',
-                  style: TextStyle(
-                    color: kHeroMuted,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
+                ],
+              ],
+            ),
           ),
         ],
       ),
     );
-    final ring = _SocRing(
-      fraction: socFraction,
-      color: socColor,
-      size: landscape ? 94 : 112,
-      label: soc == null ? '--' : '${soc.clamp(0, 100)}%',
+  }
+}
+
+class _CellCard extends StatelessWidget {
+  const _CellCard({required this.telemetry});
+
+  final CarTelemetry telemetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final cells = telemetry.validCellVoltages;
+    final count = telemetry.cellCount;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                '单体电压',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                count > 0 ? '$count 串' : '-- 串',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 76,
+            width: double.infinity,
+            child: CustomPaint(
+              painter: _CellBarsPainter(
+                voltages: cells,
+                barColor: scheme.primary.withValues(alpha: 0.55),
+                minColor: theme.brightness == Brightness.dark
+                    ? const Color(0xFFFFB454)
+                    : const Color(0xFFD98A00),
+                maxColor: theme.brightness == Brightness.dark
+                    ? const Color(0xFF6FE3D3)
+                    : const Color(0xFF0E8C84),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              telemetry.cellSummaryText,
+              maxLines: 1,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurfaceVariant,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          if (telemetry.bms == null) ...[
+            const SizedBox(height: 4),
+            Text(
+              '保护板未连接，单体数据暂不可用',
+              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+            ),
+          ],
+        ],
+      ),
     );
-    final speedRow = Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Expanded(child: speedBlock),
-        const SizedBox(width: 10),
-        ring,
-      ],
+  }
+}
+
+class _CellBarsPainter extends CustomPainter {
+  const _CellBarsPainter({
+    required this.voltages,
+    required this.barColor,
+    required this.minColor,
+    required this.maxColor,
+  });
+
+  final List<double> voltages;
+  final Color barColor;
+  final Color minColor;
+  final Color maxColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final slots = voltages.isEmpty ? 24 : voltages.length;
+    final slot = size.width / slots;
+    final barW = math.min(14.0, slot * 0.62);
+    if (voltages.isEmpty) {
+      final paint = Paint()..color = barColor.withValues(alpha: 0.35);
+      for (var i = 0; i < slots; i++) {
+        final rect = Rect.fromLTWH(
+          i * slot + (slot - barW) / 2,
+          size.height - 6,
+          barW,
+          6,
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(rect, Radius.circular(barW * 0.3)),
+          paint,
+        );
+      }
+      return;
+    }
+    final minV = voltages.reduce(math.min);
+    final maxV = voltages.reduce(math.max);
+    final uniform = maxV - minV < 0.0005;
+    final low = minV - 0.02;
+    final high = maxV + 0.02;
+    final span = math.max(0.02, high - low);
+    for (var i = 0; i < slots; i++) {
+      final v = voltages[i];
+      final fraction = ((v - low) / span).clamp(0.12, 1.0);
+      final barHeight = size.height * fraction;
+      final color = uniform
+          ? barColor
+          : (v <= minV + 0.0001
+                ? minColor
+                : (v >= maxV - 0.0001 ? maxColor : barColor));
+      final rect = Rect.fromLTWH(
+        i * slot + (slot - barW) / 2,
+        size.height - barHeight,
+        barW,
+        barHeight,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, Radius.circular(barW * 0.3)),
+        Paint()..color = color,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CellBarsPainter oldDelegate) {
+    if (oldDelegate.barColor != barColor ||
+        oldDelegate.minColor != minColor ||
+        oldDelegate.maxColor != maxColor) {
+      return true;
+    }
+    if (oldDelegate.voltages.length != voltages.length) return true;
+    for (var i = 0; i < voltages.length; i++) {
+      if (oldDelegate.voltages[i] != voltages[i]) return true;
+    }
+    return false;
+  }
+}
+
+// --------------------------------------------------------------------- motor
+
+class _MotorPage extends StatelessWidget {
+  const _MotorPage({required this.telemetry, required this.landscape});
+
+  final CarTelemetry telemetry;
+  final bool landscape;
+
+  List<Widget> _tiles() => <Widget>[
+    _MetricTile(label: '母线电压', value: telemetry.busVoltageText),
+    _MetricTile(label: '母线电流', value: telemetry.busCurrentText),
+    _MetricTile(label: '控制器功率', value: telemetry.controllerOnlyPowerText),
+    _MetricTile(label: '相电流', value: telemetry.phaseCurrentText),
+    _MetricTile(label: '控制器温度', value: telemetry.controllerTemperatureText),
+    _MetricTile(label: '电机温度', value: telemetry.motorTemperatureText),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final hero = _MotorHero(telemetry: telemetry, landscape: landscape);
+    final grid = _MetricGrid(tiles: _tiles(), columns: 2);
+    if (landscape) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpace.md,
+          AppSpace.xs,
+          AppSpace.lg,
+          AppSpace.xs,
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(flex: 11, child: hero),
+            const SizedBox(width: AppSpace.md),
+            Expanded(flex: 12, child: SingleChildScrollView(child: grid)),
+          ],
+        ),
+      );
+    }
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.lg,
+        AppSpace.xs,
+        AppSpace.lg,
+        AppSpace.sm,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [hero, const SizedBox(height: 10), grid],
+      ),
     );
+  }
+}
+
+class _MotorHero extends StatelessWidget {
+  const _MotorHero({required this.telemetry, required this.landscape});
+
+  final CarTelemetry telemetry;
+  final bool landscape;
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = telemetry.controller;
     return Container(
       padding: EdgeInsets.fromLTRB(
-        landscape ? 14 : 18,
+        landscape ? 16 : 18,
         landscape ? 12 : 16,
-        landscape ? 12 : 18,
-        landscape ? 12 : 14,
+        landscape ? 16 : 18,
+        landscape ? 12 : 16,
       ),
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -350,62 +1202,58 @@ class _CarHeroCard extends StatelessWidget {
         borderRadius: BorderRadius.all(Radius.circular(28)),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: landscape ? MainAxisSize.max : MainAxisSize.min,
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: kHeroText.withValues(alpha: 0.10),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: kHeroText.withValues(alpha: 0.16),
-                    width: 0.7,
-                  ),
-                ),
-                child: const Text(
-                  '纯本地 · 无云端',
-                  style: TextStyle(
-                    color: kHeroText,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.2,
-                  ),
+              Expanded(
+                child: _HeroStat(
+                  label: '挡位',
+                  value: telemetry.gearText,
+                  compact: landscape,
                 ),
               ),
-              const Spacer(),
-              Text(
-                data.statusLabel,
-                style: const TextStyle(
-                  color: kHeroMuted,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
+              Expanded(
+                child: _HeroStat(
+                  label: '电机转速',
+                  value: telemetry.rpmText,
+                  compact: landscape,
                 ),
               ),
             ],
           ),
-          SizedBox(height: landscape ? 4 : 8),
-          if (landscape) Expanded(child: speedRow) else speedRow,
-          SizedBox(height: landscape ? 2 : 6),
+          const SizedBox(height: 10),
           Row(
             children: [
               Expanded(
-                child: _HeroMetric(
-                  label: '实时功率',
-                  value: carPowerText(data.powerWatts),
+                child: _HeroStat(
+                  label: '车速（换算）',
+                  value: '${telemetry.speedText} km/h',
+                  compact: true,
                 ),
               ),
-              const SizedBox(width: AppSpace.md),
               Expanded(
-                child: _HeroMetric(
-                  label: '预计续航',
-                  value: carRangeText(data.rangeKm),
-                  hint: data.rangeSource,
+                child: _HeroStat(
+                  label: '控制器',
+                  value: telemetry.controllerLink.label,
+                  hint: controller == null ? '数据不可用' : null,
+                  compact: true,
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '故障：${telemetry.faultText}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: kHeroMuted,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ],
       ),
@@ -413,55 +1261,377 @@ class _CarHeroCard extends StatelessWidget {
   }
 }
 
-class _HeroMetric extends StatelessWidget {
-  const _HeroMetric({required this.label, required this.value, this.hint});
+// ---------------------------------------------------------------------- trip
 
-  final String label;
-  final String value;
-  final String? hint;
+class _TripPage extends StatelessWidget {
+  const _TripPage({
+    required this.telemetry,
+    required this.trip,
+    required this.landscape,
+  });
+
+  final CarTelemetry telemetry;
+  final TripComputer trip;
+  final bool landscape;
+
+  Future<void> _confirmReset(
+    BuildContext context, {
+    required String title,
+    required String message,
+    required VoidCallback onConfirm,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('重置'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) onConfirm();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            color: kHeroMuted,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
+    final sessionCard = _TripCard(
+      title: '本次',
+      subtitle: 'App 启动以来',
+      distance: trip.sessionDistanceText,
+      duration: trip.sessionDurationText,
+      facts: <(String, String)>[
+        ('平均速度', trip.sessionAvgSpeedText),
+        ('最高速度', trip.sessionMaxSpeedText),
+        ('能耗', trip.sessionEnergyText),
+        ('电耗', trip.sessionWhPerKmText),
+      ],
+      resetLabel: '重置本次',
+      onReset: () => _confirmReset(
+        context,
+        title: '重置本次行程？',
+        message: '只清零本次里程、时长、能耗与最高车速；今日累计不变。',
+        onConfirm: trip.resetSession,
+      ),
+    );
+    final todayCard = _TripCard(
+      title: '今日',
+      subtitle: '本机记录 · 仅前台',
+      distance: trip.todayDistanceText,
+      duration: trip.todayDurationText,
+      facts: <(String, String)>[
+        ('平均速度', trip.todayAvgSpeedText),
+        ('最高速度', trip.todayMaxSpeedText),
+        ('能耗', trip.todayEnergyText),
+        ('电耗', trip.todayWhPerKmText),
+      ],
+      resetLabel: '重置今日',
+      onReset: () => _confirmReset(
+        context,
+        title: '重置今日累计？',
+        message: '清零今日里程、时长、能耗与电耗学习样本，同时重置本次行程。',
+        onConfirm: trip.resetToday,
+      ),
+    );
+    final rangeCard = _TripRangeCard(telemetry: telemetry, trip: trip);
+    final note = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Text(
+        '仅在前台且蓝牙数据新鲜时计入；切到后台、锁屏或断连超过 5 秒的时段不计。'
+        '里程由控制器转速与后轮周长换算，载重/胎压/磨损会让实际值有约 ±2–3% 差异。',
+        style: Theme.of(context).textTheme.bodySmall
+            ?.copyWith(fontSize: 12, height: 1.35),
+      ),
+    );
+    if (landscape) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpace.md,
+          AppSpace.xs,
+          AppSpace.lg,
+          AppSpace.xs,
         ),
-        const SizedBox(height: 2),
-        Text(
-          value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: kHeroText,
-            fontSize: 24,
-            height: 1.1,
-            fontWeight: FontWeight.w800,
-            fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-          ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              flex: 11,
+              child: SingleChildScrollView(
+                child: Column(
+                  children: [sessionCard, const SizedBox(height: 8), note],
+                ),
+              ),
+            ),
+            const SizedBox(width: AppSpace.md),
+            Expanded(
+              flex: 12,
+              child: SingleChildScrollView(
+                child: Column(
+                  children: [todayCard, const SizedBox(height: 8), rangeCard],
+                ),
+              ),
+            ),
+          ],
         ),
-        if (hint != null)
-          Text(
-            hint!,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: kHeroMuted,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w500,
+      );
+    }
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.lg,
+        AppSpace.xs,
+        AppSpace.lg,
+        AppSpace.sm,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          sessionCard,
+          const SizedBox(height: 10),
+          todayCard,
+          const SizedBox(height: 10),
+          rangeCard,
+          const SizedBox(height: 8),
+          note,
+        ],
+      ),
+    );
+  }
+}
+
+class _TripCard extends StatelessWidget {
+  const _TripCard({
+    required this.title,
+    required this.subtitle,
+    required this.distance,
+    required this.duration,
+    required this.facts,
+    required this.resetLabel,
+    required this.onReset,
+  });
+
+  final String title;
+  final String subtitle;
+  final String distance;
+  final String duration;
+  final List<(String, String)> facts;
+  final String resetLabel;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                title,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                subtitle,
+                style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    distance,
+                    style: TextStyle(
+                      color: scheme.onSurface,
+                      fontSize: 34,
+                      height: 1.05,
+                      fontWeight: FontWeight.w800,
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(
+                  duration,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _FactGrid(facts: facts),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: onReset,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: Text(resetLabel),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FactGrid extends StatelessWidget {
+  const _FactGrid({required this.facts});
+
+  final List<(String, String)> facts;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final rows = <Widget>[];
+    for (var i = 0; i < facts.length; i += 2) {
+      rows.add(
+        Padding(
+          padding: EdgeInsets.only(bottom: i + 2 < facts.length ? 8 : 0),
+          child: Row(
+            children: [
+              for (var j = 0; j < 2; j++) ...[
+                if (j > 0) const SizedBox(width: 12),
+                Expanded(
+                  child: i + j < facts.length
+                      ? _Fact(label: facts[i + j].$1, value: facts[i + j].$2)
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DefaultTextStyle.merge(
+          style: TextStyle(color: scheme.onSurface),
+          child: Column(children: rows),
+        ),
       ],
     );
   }
 }
+
+class _Fact extends StatelessWidget {
+  const _Fact({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Semantics(
+      label: '$label $value',
+      excludeSemantics: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 1),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: TextStyle(
+                color: scheme.onSurface,
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TripRangeCard extends StatelessWidget {
+  const _TripRangeCard({required this.telemetry, required this.trip});
+
+  final CarTelemetry telemetry;
+  final TripComputer trip;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final measured = trip.measuredWhPerKm;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _Fact(label: '预计续航', value: telemetry.rangeText),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: _Fact(
+              label: measured == null ? '电耗（默认 50 Wh/km）' : '实测电耗',
+              value: measured == null
+                  ? '默认 50 Wh/km'
+                  : '${measured.toStringAsFixed(1)} Wh/km',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ------------------------------------------------------------------ shared
 
 class _SocRing extends StatelessWidget {
   const _SocRing({
@@ -479,7 +1649,7 @@ class _SocRing extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Semantics(
-      label: label == '--' ? '电量未知' : '电量 $label',
+      label: label == '--' ? '电量未知' : '电池电量 $label',
       excludeSemantics: true,
       child: SizedBox(
         width: size,
@@ -494,7 +1664,7 @@ class _SocRing extends StatelessWidget {
                   label,
                   style: TextStyle(
                     color: kHeroText,
-                    fontSize: size >= 100 ? 25 : 21,
+                    fontSize: size * 0.25,
                     height: 1,
                     fontWeight: FontWeight.w800,
                     fontFeatures: const <FontFeature>[
@@ -612,21 +1782,24 @@ class _CarFooter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Icon(
-          Icons.lock_outline_rounded,
-          size: 13,
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
-        ),
-        const SizedBox(width: 5),
-        Text(
-          '纯本地 · 只读数据 · 无云端',
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(fontSize: 11.5),
-        ),
-      ],
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            Icons.lock_outline_rounded,
+            size: 13,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            '纯本地 · 只读数据 · 无云端',
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(fontSize: 11.5),
+          ),
+        ],
+      ),
     );
   }
 }

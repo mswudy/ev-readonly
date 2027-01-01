@@ -74,14 +74,16 @@ YanyangBReading _bms() => YanyangBReading(
   socPercent: 63,
   sohPercent: 99,
   designCapacityAh: 78,
-  remainingCapacityAh: 78,
+  // 63 % of 78 Ah, so the "remaining capacity first" range matches the old
+  // SOC-based 77 km expectation.
+  remainingCapacityAh: 49.1,
   cycles: 35,
   cellVoltages: List<double?>.generate(24, (_) => 3.286),
   mosTemperatureC: 18,
   stateCode: 0,
   alarmBits: 0,
   stateWord: 0,
-  updatedAt: DateTime(2027, 1, 1, 12),
+  updatedAt: DateTime.now(),
 );
 
 LingboRealtimeReading _controller({int rpm = 1000}) => LingboRealtimeReading(
@@ -95,7 +97,7 @@ LingboRealtimeReading _controller({int rpm = 1000}) => LingboRealtimeReading(
   faultBits: 0,
   gear: 2,
   payloadLength: 32,
-  updatedAt: DateTime(2027, 1, 1, 12),
+  updatedAt: DateTime.now(),
 );
 
 Future<void> _phone(WidgetTester tester, Size size) async {
@@ -103,6 +105,13 @@ Future<void> _phone(WidgetTester tester, Size size) async {
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+}
+
+/// Unmounts the app so TripComputer's periodic timer is cancelled before the
+/// test's fake-async zone checks for pending timers.
+Future<void> _disposeApp(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump();
 }
 
 void main() {
@@ -167,6 +176,39 @@ void main() {
       );
     });
 
+    test('range prefers remaining capacity and honors a measured consumption', () {
+      // 49.1 Ah × 78.5 V = 3.854 kWh; at 50 Wh/km that is 77 km.
+      expect(
+        carEstimatedRangeKm(
+          socPercent: 63,
+          packVoltageVolts: 78.5,
+          designCapacityAh: 78,
+          remainingCapacityAh: 49.1,
+        ),
+        77,
+      );
+      // A measured 40 Wh/km must change the estimate but keep the same energy.
+      expect(
+        carEstimatedRangeKm(
+          socPercent: 63,
+          packVoltageVolts: 78.5,
+          designCapacityAh: 78,
+          remainingCapacityAh: 49.1,
+          whPerKm: 40,
+        ),
+        96,
+      );
+      // Missing SOC is fine when the BMS reports remaining Ah directly.
+      expect(
+        carEstimatedRangeKm(
+          socPercent: null,
+          packVoltageVolts: 78.5,
+          remainingCapacityAh: 49.1,
+        ),
+        77,
+      );
+    });
+
     test('power prefers BMS and never mixes voltage and current sources', () {
       final bms = _bms();
       final controller = _controller();
@@ -182,7 +224,7 @@ void main() {
       expect(main, contains('Platform.isAndroid ? CarApp'));
     });
 
-    testWidgets('portrait dashboard is local-only and has no cloud entry', (
+    testWidgets('portrait overview is local-only and has no cloud entry', (
       tester,
     ) async {
       await _phone(tester, const Size(393, 851));
@@ -190,11 +232,16 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('车况'), findsOneWidget);
-      expect(find.text('时速'), findsOneWidget);
+      for (final label in <String>['总览', '电池', '电机', '行程']) {
+        expect(find.text(label), findsOneWidget);
+      }
       expect(find.text('连接车辆'), findsOneWidget);
       expect(find.text('前往设置'), findsOneWidget);
-      expect(find.text('纯本地 · 无云端'), findsOneWidget);
+      expect(find.text('纯本地 · 无云端'), findsNothing);
+      expect(find.text('纯本地 · 只读数据 · 无云端'), findsOneWidget);
+      expect(find.textContaining('油门'), findsNothing);
+      expect(find.text('保护板离线'), findsOneWidget);
+      expect(find.text('控制器离线'), findsOneWidget);
       expect(find.text('极核云端'), findsNothing);
       expect(find.text('连接极核账号'), findsNothing);
       expect(find.text('自动签到'), findsNothing);
@@ -218,9 +265,56 @@ void main() {
       );
       expect(find.text('自动上传测试记录'), findsOneWidget);
       expect(find.text('立即上传测试记录'), findsOneWidget);
+      await _disposeApp(tester);
     });
 
-    testWidgets('landscape has a horizontal dashboard and rail navigation', (
+    testWidgets('portrait overview shows EV data with speed as a small line', (
+      tester,
+    ) async {
+      await _phone(tester, const Size(393, 851));
+      await tester.pumpWidget(
+        CarApp(
+          ble: _FakeBle(
+            bms: _bms(),
+            controller: _controller(),
+            bmsPhase: LinkPhase.active,
+            controllerPhase: LinkPhase.active,
+            bmsName: 'YY-TEST',
+            controllerName: 'LBMC-TEST',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('保护板实时'), findsOneWidget);
+      expect(find.text('控制器实时'), findsOneWidget);
+      expect(find.text('预计续航'), findsOneWidget);
+      expect(find.text('实时功率'), findsOneWidget);
+      expect(find.text('77 km'), findsOneWidget);
+      expect(find.text('785 W'), findsOneWidget);
+      expect(find.textContaining('车速 84 km/h'), findsOneWidget);
+      expect(find.textContaining('挡位 2 挡'), findsOneWidget);
+      expect(find.textContaining('1000 rpm'), findsOneWidget);
+      expect(find.text('电池总压'), findsOneWidget);
+      expect(find.text('78.5 V'), findsOneWidget);
+      expect(find.text('电池电流'), findsOneWidget);
+      expect(find.text('10.0 A'), findsOneWidget);
+      expect(find.text('单体压差'), findsOneWidget);
+      expect(find.text('0 mV'), findsOneWidget);
+      expect(find.text('MOS 温度'), findsOneWidget);
+      expect(find.text('控制器温度'), findsOneWidget);
+      expect(find.text('电机温度'), findsOneWidget);
+      expect(find.text('18℃'), findsOneWidget);
+      expect(find.text('30℃'), findsOneWidget);
+      expect(find.text('35℃'), findsOneWidget);
+      // No clock and no throttle opening on the dashboard.
+      expect(find.textContaining('油门'), findsNothing);
+      expect(find.text('纯本地 · 无云端'), findsNothing);
+      await _disposeApp(tester);
+    });
+
+    testWidgets('landscape has a split dashboard and rail navigation', (
       tester,
     ) async {
       await _phone(tester, const Size(851, 393));
@@ -239,19 +333,82 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('车况'), findsOneWidget);
-      expect(find.text('时速'), findsOneWidget);
-      expect(find.text('84'), findsOneWidget);
-      expect(find.text('785 W'), findsOneWidget);
+      for (final label in <String>['总览', '电池', '电机', '行程']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(find.text('预计续航'), findsOneWidget);
+      expect(find.text('实时功率'), findsOneWidget);
       expect(find.text('77 km'), findsOneWidget);
-      expect(find.text('电池保护板'), findsOneWidget);
-      expect(find.text('控制器'), findsOneWidget);
+      expect(find.text('785 W'), findsOneWidget);
+      expect(find.textContaining('车速 84 km/h'), findsOneWidget);
+      expect(find.text('电池总压'), findsOneWidget);
+      expect(find.text('控制器温度'), findsOneWidget);
+      expect(find.text('保护板实时'), findsOneWidget);
+      expect(find.text('控制器实时'), findsOneWidget);
 
       await tester.tap(find.text('设置'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.text('蓝牙设备'), findsOneWidget);
       expect(find.text('车速校准'), findsOneWidget);
+      await _disposeApp(tester);
+    });
+
+    testWidgets('battery, motor and trip pages show their local data', (
+      tester,
+    ) async {
+      await _phone(tester, const Size(393, 851));
+      await tester.pumpWidget(
+        CarApp(
+          ble: _FakeBle(
+            bms: _bms(),
+            controller: _controller(),
+            bmsPhase: LinkPhase.active,
+            controllerPhase: LinkPhase.active,
+            bmsName: 'YY-TEST',
+            controllerName: 'LBMC-TEST',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('电池'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('单体电压'), findsOneWidget);
+      expect(find.text('24 串'), findsOneWidget);
+      expect(find.text('49.1 / 78.0 Ah'), findsOneWidget);
+      expect(find.text('99%'), findsOneWidget);
+      expect(find.text('35 次'), findsOneWidget);
+      expect(find.text('无告警'), findsOneWidget);
+      expect(find.text('今日实测能耗'), findsOneWidget);
+      expect(find.text('剩余 / 设计容量'), findsOneWidget);
+      expect(find.textContaining('最低 3.286 V'), findsOneWidget);
+
+      await tester.tap(find.text('电机'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('电机转速'), findsOneWidget);
+      expect(find.text('挡位'), findsOneWidget);
+      expect(find.textContaining('车速 84 km/h'), findsNothing);
+      expect(find.text('84 km/h'), findsOneWidget);
+      expect(find.text('相电流'), findsOneWidget);
+      expect(find.text('12.3 A（推断）'), findsOneWidget);
+      expect(find.textContaining('故障：无故障'), findsOneWidget);
+      expect(find.textContaining('油门'), findsNothing);
+
+      await tester.tap(find.text('行程'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('本次'), findsOneWidget);
+      expect(find.text('今日'), findsOneWidget);
+      expect(find.text('重置本次'), findsOneWidget);
+      expect(find.text('重置今日'), findsOneWidget);
+      expect(find.text('预计续航'), findsOneWidget);
+      expect(find.text('77 km'), findsOneWidget);
+      expect(find.text('仅前台'), findsNothing);
+      expect(find.textContaining('仅前台'), findsWidgets);
+      await _disposeApp(tester);
     });
 
     testWidgets('wheel calibration changes the live speed estimate', (
@@ -269,7 +426,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('84'), findsOneWidget);
+      expect(find.textContaining('车速 84 km/h'), findsOneWidget);
 
       await tester.tap(find.text('设置'));
       await tester.pumpAndSettle();
@@ -290,7 +447,8 @@ void main() {
 
       await tester.tap(find.text('骑行'));
       await tester.pumpAndSettle();
-      expect(find.text('86'), findsOneWidget);
+      expect(find.textContaining('车速 86 km/h'), findsOneWidget);
+      await _disposeApp(tester);
     });
   });
 }
