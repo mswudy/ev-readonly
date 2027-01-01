@@ -796,6 +796,10 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
             'FFE1 通知=${notify.properties.notify}/指示=${notify.properties.indicate}；'
             'FFE2 写=${write.properties.write}/无响应写=${write.properties.writeWithoutResponse}',
       );
+      _log(
+        'bms',
+        '查询写入方式：${_useBmsWriteWithoutResponse(write) ? '无响应写（安卓）' : '带响应写'}',
+      );
       _bmsPhase = LinkPhase.connected;
       _notify();
 
@@ -884,7 +888,11 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       final pending = _PendingBms(expectedLength, completer);
       _bmsPending = pending;
       try {
-        await writeChar.write(request, withoutResponse: false, timeout: 5);
+        await writeChar.write(
+          request,
+          withoutResponse: _useBmsWriteWithoutResponse(writeChar),
+          timeout: 5,
+        );
         return (await completer.future.timeout(const Duration(seconds: 3)))
             .payload;
       } on TimeoutException catch (e) {
@@ -901,6 +909,18 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     throw lastError ?? StateError('彦阳查询失败');
+  }
+
+  /// Android writes the BMS query without an ATT response.
+  ///
+  /// The Yanyang FFE2 characteristic exposes both write modes. On a weak BLE
+  /// link the Android stack needed ~1 s per write-with-response and a retry
+  /// after a missed notification could fail with GATT 133 even though the BMS
+  /// was still alive. A write command removes the ATT-response round trip from
+  /// the query path; replies still arrive on FFE1 notifications, so requests
+  /// remain one-at-a-time. iOS keeps its verified with-response behaviour.
+  bool _useBmsWriteWithoutResponse(BluetoothCharacteristic characteristic) {
+    return Platform.isAndroid && characteristic.properties.writeWithoutResponse;
   }
 
   /// Android-only BMS link tuning.

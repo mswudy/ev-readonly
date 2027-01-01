@@ -69,7 +69,7 @@ flutter build apk --release --dart-define-from-file=C:/dev/android-keys/diag-upl
 build\app\outputs\flutter-apk\app-release.apk
 ```
 
-当前本地构建（2027-01-01，0.9.1+26，含后胎 110/70-12 → 默认 1402 mm、诊断日志上传到 N1、凌博控制器会话修复、安卓彦阳 BMS 链路优化）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.3MB)`，52,765,118 字节，SHA-256 `81c5405c91c9ced1e6faf90ab19d044c7e85d494c966e07908498edf65969c0c`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。已核对编译后的 `libapp.so` 含上传令牌，且 App 的 `DiagnosticUploader` 已通过真实 HTTPS 上传到 N1 并用 `/evlogs/latest` 读回校验。
+当前本地构建（2027-01-01，0.9.1+27，含后胎 110/70-12 → 默认 1402 mm、诊断日志上传到 N1、凌博控制器会话修复、安卓彦阳 BMS 高优先级连接与无响应写）：`√ Built build\app\outputs\flutter-apk\app-release.apk (50.3MB)`，52,765,118 字节，SHA-256 `189a4be84d18fbe5f1bcfcc580d4881035f01c4b60cb738ceb4b4a88f4db88b5`。首次构建需要下载 Gradle 9.5.0/依赖，耗时约 2–5 分钟；后续会走缓存。已核对编译后的 `libapp.so` 含上传令牌和新日志文案，且 App 的 `DiagnosticUploader` 已通过真实 HTTPS 上传到 N1 并用 `/evlogs/latest` 读回校验。
 
 ### BLE 连接修复记录（2027-01-01 真机日志定位）
 
@@ -78,13 +78,19 @@ build\app\outputs\flutter-apk\app-release.apk
 - 修复：拆成 `_canRunBms` / `_canRunController`，各自校验自己的 session；补充控制器连接阶段日志（开始连接 → connect 返回 → 发现 GATT → 认证写入 → 订阅通知）和两条链路的断连原因日志（`DisconnectReason` + `isConnected`）。回归测试见 `test/ble/ble_link_session_guard_test.dart`。
 - 该缺陷在 `main` 的共享 BLE 代码中同样存在（iOS 侧也只有两条链路 session 始终相等时才连得上控制器），合并共享代码时不要丢失此修复。
 
-### 彦阳 BMS 安卓链路问题（0.9.1+26，待真机复测）
+### 彦阳 BMS 安卓链路问题（0.9.1+26 起持续排查）
 
 - 第二次真机日志（N1，22:37 收到，665 行）：控制器修复生效，能稳定连上并持续解析 RPM/母线电压/温度/挡位；彦阳 BMS 能连上并读到数据，但每次只稳定 8–30 秒就出现 `writeCharacteristic 133 GATT_ERROR` / `requestMtu Timed out` / `connect 133`，随后频繁重连失败。
 - 对照 iOS 同款车测试日志（`reports/device-test-log.txt`，16:45:58–16:48:35）：同一份轮询代码在 iPhone 上稳定 2 分 37 秒，期间一次 3 秒查询超时后自动恢复，说明协议与轮询节奏本身没问题。
 - 安卓日志中 BMS 的 RSSI 只有 -92～-96 dBm（控制器 -75～-83 dBm），且每条查询往返约 1 秒，远慢于 iPhone；同时 `connect(mtu: 247)` 在安卓上会在建链后立刻发起 MTU 交换，`discoverServices` 排在后面。判断是弱信号链路上连接间隔过长 + 过大的 MTU 请求，导致 GATT 操作超时并最终断链。
 - 处理：安卓上 BMS 改为 `connect(mtu: null)` 建链 → `requestConnectionPriority(high)`（缩短连接间隔）→ 尽力 `requestMtu(247)`（失败不断链，回退到默认 MTU 由分片重组处理）→ `discoverServices()`。新增日志：BMS 开始连接、connect 返回与当前 MTU、高优先级请求结果、MTU 协商结果、FFE1/FFE2 特征属性。回归检查见 `test/ble/ble_android_bms_tuning_test.dart`。
 - 若仍不稳定，下一步备选：只在 BMS 上降低 MTU（如 128）或使用默认 23；BMS 的 FFE2 改用 write-without-response（日志会显示其属性）；错峰建链（先 BMS 后控制器）。
+
+**0.9.1+26 真机复测（N1 收到 22:58:32 的 1148 行日志）：**
+
+- 高优先级请求成功，MTU 协商到 247；BMS 与控制器可同时保持连接，控制器全程数据连续。
+- BMS 稳定性明显提升：连续稳定时长从 8–30 秒提高到 37 秒、1 分 28 秒、3 分 26 秒；但每次断链仍是同一条链路：`查询 0x0050 超时（3 秒）` → 约 2 秒后重试写入 `writeCharacteristic 133 GATT_ERROR` → 断开，随后重连约 1 分钟后才恢复。两次断链（22:49:24、22:56:39）后控制器也在 3 秒内报 `LINK_SUPERVISION_TIMEOUT`（其中一次随后自行重连），提示手机侧 BLE 链路整体偶发不稳或骑行环境导致信号进一步衰减；BMS RSSI 仅 -92～-96 dBm 仍是最大风险。
+- 0.9.1+27：安卓上 BMS 的 FC03 查询改用 `writeWithoutResponse`（FFE2 同时支持带响应/无响应写，日志已确认），去掉每次查询的 ATT 写响应往返，减少带响应写超时并降低查询超时后重试时在写特征处报 133 的机会（效果待真机验证）；iOS 保持带响应写不变。新增日志“查询写入方式”，回归检查加入 `ble_android_bms_tuning_test.dart`。
 
 说明：
 

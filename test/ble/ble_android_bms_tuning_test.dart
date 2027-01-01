@@ -34,4 +34,27 @@ void main() {
       reason: 'a failed MTU request must not abort the BMS connection',
     );
   });
+
+  test('Android BMS queries use write-without-response when supported', () {
+    final helper = RegExp(
+      r'bool _useBmsWriteWithoutResponse\(BluetoothCharacteristic characteristic\) \{([\s\S]*?)\n  \}',
+    ).firstMatch(source);
+    expect(helper, isNotNull, reason: '_useBmsWriteWithoutResponse missing');
+    final body = helper!.group(1)!;
+    expect(body, contains('Platform.isAndroid'));
+    expect(body, contains('characteristic.properties.writeWithoutResponse'));
+
+    final query = RegExp(r'Future<List<int>> _bmsQuery\(([\s\S]*?)\n  \}')
+        .firstMatch(source);
+    expect(query, isNotNull);
+    final queryBody = query!.group(0)!;
+    expect(
+      queryBody,
+      contains('withoutResponse: _useBmsWriteWithoutResponse(writeChar)'),
+    );
+    expect(
+      queryBody,
+      contains('completer.future.timeout(const Duration(seconds: 3))'),
+    );
+  });
 }
