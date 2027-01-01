@@ -14,7 +14,7 @@ import 'package:evreadonly/ui/home_page.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('home then settings render at 1.3x text without overflow', (
+  testWidgets('home, settings hub and bluetooth page render at 1.3x text', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -28,13 +28,14 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: buildAppTheme(Brightness.light),
-        home: MediaQuery(
-          data: const MediaQueryData(
-            size: Size(390, 844),
-            textScaler: TextScaler.linear(1.3),
-          ),
-          child: HomePage(ble: ble),
+        // MaterialApp.builder puts the scaler above the Navigator, so pushed
+        // routes (bluetooth page) inherit it exactly like the real app does.
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.3)),
+          child: child!,
         ),
+        home: HomePage(ble: ble),
       ),
     );
     await tester.pump(const Duration(milliseconds: 300));
@@ -42,6 +43,14 @@ void main() {
     expect(find.text('车况'), findsOneWidget);
 
     await tester.tap(find.text('设置'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    // The hub may scroll at 1.3x; it must not overflow horizontally.
+    expect(find.text('蓝牙设备'), findsOneWidget);
+    expect(find.text('极核云端账号'), findsOneWidget);
+
+    await tester.tap(find.text('蓝牙设备'));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
     expect(find.text('扫描附近蓝牙'), findsOneWidget);
@@ -54,7 +63,7 @@ void main() {
   });
 
   testWidgets(
-    'device rows show the saved names and protocol info dynamically',
+    'hub summarises saved devices and the bluetooth page shows them with protocol info',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
@@ -83,6 +92,17 @@ void main() {
         ),
       );
       await tester.pump(const Duration(milliseconds: 200));
+      expect(tester.takeException(), isNull);
+
+      expect(find.text('MY-BMS-X · MY-CTRL-Y'), findsOneWidget);
+      // No hard-coded candidate names anywhere on the hub.
+      expect(find.textContaining('候选'), findsNothing);
+      expect(find.textContaining('YY-AE4S'), findsNothing);
+      expect(find.textContaining('LBMC-87078F'), findsNothing);
+
+      await tester.tap(find.text('蓝牙设备'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(tester.takeException(), isNull);
 
       expect(find.text('MY-BMS-X'), findsOneWidget);

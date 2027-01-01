@@ -84,8 +84,12 @@ void main() {
 
       await tester.pumpWidget(EvReadonlyApp(ble: EvBleController()));
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('扫描附近蓝牙'), findsOneWidget);
-      expect(find.text('自动连接已选设备'), findsOneWidget);
+      // The launch argument lands on the settings hub, not the old long form.
+      expect(find.text('蓝牙设备'), findsOneWidget);
+      expect(find.text('极核云端账号'), findsOneWidget);
+      expect(find.text('自动签到'), findsOneWidget);
+      expect(find.text('扫描附近蓝牙'), findsNothing);
+      expect(find.text('自动连接已选设备'), findsNothing);
       expect(find.text('车况'), findsNothing);
     });
 
