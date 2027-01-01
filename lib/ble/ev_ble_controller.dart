@@ -85,6 +85,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   static const String _prefsCtrlId = 'controller_remote_id';
   static const String _prefsCtrlName = 'controller_remote_name';
   static const String _prefsAutoConnect = 'ble_auto_connect';
+  static const String _prefsBackgroundRecording = 'ev_background_recording';
   static const String _prefsBmsCapacityAh = 'bms_design_capacity_ah';
   static const String _prefsEnergyDay = 'range_energy_day';
   static const String _prefsEnergyWh = 'range_energy_wh';
@@ -96,6 +97,8 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   bool _disposed = false;
   bool _foreground = true;
   bool _autoConnect = true;
+  bool _backgroundRecording = true;
+  bool _appInBackground = false;
   double? _lastDesignCapacityAh;
   String? _energyDayKey;
   double _measuredEnergyWh = 0;
@@ -154,6 +157,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
 
   bool get isScanning => _isScanning;
   bool get autoConnect => _autoConnect;
+  bool get backgroundRecording => _backgroundRecording;
 
   /// Design capacity of the Yanyang pack (Ah), remembered from the last live
   /// BMS reading so the estimated range can still be computed from cloud SOC
@@ -228,6 +232,20 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  /// Whether BLE links and trip statistics should keep running while the app
+  /// is in the background / screen is off. A foreground service started by
+  /// the car shell keeps the process alive in that case.
+  Future<void> setBackgroundRecording(bool value) async {
+    if (_disposed || _backgroundRecording == value) return;
+    _backgroundRecording = value;
+    _log('ble', '后台记录：${value ? '开' : '关'}');
+    _notify();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefsBackgroundRecording, value);
+    } catch (_) {}
+  }
+
   Future<void> _autoConnectOnStart() async {
     if (!_autoConnect || _disposed || !_foreground) return;
     if (_bmsId == null && _controllerId == null) return;
@@ -258,7 +276,15 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _onBackground() {
-    if (!_foreground) return;
+    if (!_foreground || _appInBackground) return;
+    _appInBackground = true;
+    if (_backgroundRecording && (_bmsWanted || _controllerWanted)) {
+      // The Android foreground service keeps this process alive; keep the
+      // link loops, timers and energy integration running instead of tearing
+      // the BLE links down.
+      _log('lifecycle', 'App 进入后台，后台记录中（前台服务保活）');
+      return;
+    }
     _foreground = false;
     _log('lifecycle', 'App 进入后台/锁屏，停止前台采集');
     _energyLastAt = null;
@@ -290,7 +316,14 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _onForeground() {
-    if (_foreground) return;
+    if (_foreground) {
+      if (_appInBackground) {
+        _appInBackground = false;
+        _log('lifecycle', 'App 回到前台，后台记录保持连接');
+      }
+      return;
+    }
+    _appInBackground = false;
     _foreground = true;
     _log('lifecycle', 'App 回到前台，自动重连已选设备');
     if (_bmsWanted && _bmsId != null) {
@@ -314,6 +347,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _controllerId = prefs.getString(_prefsCtrlId);
       _controllerName = prefs.getString(_prefsCtrlName);
       _autoConnect = prefs.getBool(_prefsAutoConnect) ?? true;
+      _backgroundRecording = prefs.getBool(_prefsBackgroundRecording) ?? true;
       _lastDesignCapacityAh = prefs.getDouble(_prefsBmsCapacityAh);
       _energyDayKey = prefs.getString(_prefsEnergyDay);
       _measuredEnergyWh = prefs.getDouble(_prefsEnergyWh) ?? 0;

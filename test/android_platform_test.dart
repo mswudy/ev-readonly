@@ -154,11 +154,27 @@ void main() {
       expect(service, contains('START_NOT_STICKY'));
       expect(service, contains('onTaskRemoved'));
       expect(service, contains('stopSelf'));
+      expect(service, contains('PARTIAL_WAKE_LOCK'));
+      expect(service, contains('acquireWakeLock()'));
+      expect(service, contains('releaseWakeLock()'));
       expect(activity, contains('evreadonly/ride_keepalive'));
       expect(activity, contains('POST_NOTIFICATIONS'));
       expect(activity, contains('requestPermissions'));
       expect(activity, contains('startForegroundService'));
       expect(activity, contains('FLAG_KEEP_SCREEN_ON'));
+      // Back/finish destroys the Flutter engine, so the service must stop too.
+      expect(activity, contains('override fun onDestroy()'));
+      expect(
+        activity,
+        contains('stopService(Intent(this, RideKeepAliveService::class.java))'),
+      );
+      // A denied notification permission still starts the service; Android
+      // only hides the ongoing notification.
+      expect(activity, contains('pending.success(startKeepAliveService())'));
+      expect(
+        activity,
+        isNot(contains('if (granted) startKeepAliveService() else false')),
+      );
     });
   });
 

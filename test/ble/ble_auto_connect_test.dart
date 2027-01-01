@@ -37,6 +37,44 @@ void main() {
     expect(ble.controllerWanted, isFalse);
   });
 
+  test('background recording defaults on and persists its switch', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final ble = EvBleController();
+    addTearDown(ble.dispose);
+    expect(ble.backgroundRecording, isTrue);
+
+    await ble.setBackgroundRecording(false);
+    expect(ble.backgroundRecording, isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('ev_background_recording'), isFalse);
+
+    await ble.setBackgroundRecording(true);
+    expect(ble.backgroundRecording, isTrue);
+    expect(prefs.getBool('ev_background_recording'), isTrue);
+  });
+
+  test('persisted background-recording switch is loaded on start', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'ev_background_recording': false,
+    });
+    final ble = EvBleController();
+    addTearDown(ble.dispose);
+    await ble.start();
+    expect(ble.backgroundRecording, isFalse);
+  });
+
+  test('background lifecycle keeps links while background recording is on', () {
+    final source = File('lib/ble/ev_ble_controller.dart').readAsStringSync();
+    expect(
+      source,
+      contains(
+        'if (_backgroundRecording && (_bmsWanted || _controllerWanted))',
+      ),
+    );
+    expect(source, contains('App 进入后台，后台记录中（前台服务保活）'));
+    expect(source, contains('App 回到前台，后台记录保持连接'));
+  });
+
   test('BLE controller has a launch auto-connect path', () {
     final source = File('lib/ble/ev_ble_controller.dart').readAsStringSync();
     expect(source, contains('自动连接已选设备（App 启动）'));

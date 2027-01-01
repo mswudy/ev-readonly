@@ -478,4 +478,57 @@ void main() {
       expect(trip.todayDistanceKm, todayBefore);
     },
   );
+
+  test(
+    'a ride in progress is snapshotted and settled after an abrupt kill',
+    () async {
+      var now = DateTime(2027, 1, 2, 10, 0, 0);
+      final ble = FakeCarBle(
+        bms: sampleBms(updatedAt: now),
+        controller: sampleController(updatedAt: now),
+      );
+      final wheel = ValueNotifier<int>(1402);
+      final trip = TripComputer(
+        ble: ble,
+        wheelCircumferenceMm: wheel,
+        autoTick: false,
+        clock: () => now,
+      );
+      await trip.start();
+      for (var i = 0; i < 30; i++) {
+        now = now.add(const Duration(seconds: 1));
+        ble.bmsValue = sampleBms(updatedAt: now);
+        ble.controllerValue = sampleController(updatedAt: now);
+        trip.tick();
+      }
+      // The ride has not been saved yet (no 3-minute standstill, no dispose).
+      expect(trip.rideRecords, isEmpty);
+      expect(trip.sessionDistanceKm, greaterThan(0.2));
+      // Let the throttled (5 s) background persist finish.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final prefs = await SharedPreferences.getInstance();
+      final snapshot = prefs.getString('ev_ride_in_progress');
+      expect(snapshot, isNotNull);
+
+      // Simulate the process being killed without dispose, then reopening.
+      final reopened = TripComputer(
+        ble: ble,
+        wheelCircumferenceMm: wheel,
+        autoTick: false,
+        clock: () => now,
+      );
+      addTearDown(() {
+        reopened.dispose();
+        wheel.dispose();
+        trip.dispose();
+      });
+      await reopened.start();
+
+      expect(reopened.rideRecords, hasLength(1));
+      expect(reopened.rideRecords.single.distanceKm, closeTo(0.701, 0.01));
+      expect(reopened.rideRecords.single.movingMs, 30000);
+      expect(prefs.getString('ev_ride_in_progress'), isNull);
+      expect(prefs.getString('ev_ride_records'), contains('distanceKm'));
+    },
+  );
 }

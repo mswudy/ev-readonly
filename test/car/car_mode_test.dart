@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoSwitch;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,6 +11,7 @@ import 'package:evreadonly/car/car_metrics.dart';
 import 'package:evreadonly/diagnostics/test_log.dart';
 import 'package:evreadonly/protocol/lingbo_protocol.dart';
 import 'package:evreadonly/protocol/yanyang_protocol.dart';
+import 'package:evreadonly/ui/settings_widgets.dart';
 
 class _FakeBle extends EvBleController {
   _FakeBle({
@@ -417,8 +419,42 @@ void main() {
       expect(find.text('重置今日'), findsOneWidget);
       expect(find.text('预计续航'), findsOneWidget);
       expect(find.text('77 km'), findsOneWidget);
-      expect(find.text('仅前台'), findsNothing);
-      expect(find.textContaining('仅前台'), findsWidgets);
+      expect(find.text('本机记录 · 支持后台'), findsOneWidget);
+      expect(find.textContaining('开启后台记录'), findsOneWidget);
+      await _disposeApp(tester);
+    });
+
+    testWidgets('background recording switch persists and updates trip copy', (
+      tester,
+    ) async {
+      await _phone(tester, const Size(393, 851));
+      await tester.pumpWidget(CarApp(ble: _FakeBle()));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('设置'));
+      await tester.pumpAndSettle();
+      final row = find.widgetWithText(SettingsSwitchRow, '后台记录（锁屏/切后台继续）');
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      final toggle = find.descendant(
+        of: row,
+        matching: find.byType(CupertinoSwitch),
+      );
+      expect(tester.widget<CupertinoSwitch>(toggle).value, isTrue);
+      expect(find.text('辅助与后台'), findsOneWidget);
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('ev_background_recording'), isFalse);
+      expect(find.textContaining('仅在前台记录'), findsOneWidget);
+
+      await tester.tap(find.text('骑行'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('行程'));
+      await tester.pumpAndSettle();
+      expect(find.text('本机记录 · 仅前台'), findsOneWidget);
+      expect(find.textContaining('锁屏会暂停记录'), findsOneWidget);
       await _disposeApp(tester);
     });
 

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ble/ev_ble_controller.dart';
 import '../diagnostics/test_log.dart';
+import '../ride/ride_keepalive_android.dart';
 import 'app_updater.dart';
 import 'car_dashboard_page.dart';
 import 'car_metrics.dart';
@@ -40,6 +41,10 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   int? _promptedUpdateVersion;
   bool _wasBackgrounded = false;
   bool? _lastLoggedLandscape;
+  bool _keepAliveWanted = false;
+  bool _keepAliveActive = false;
+  bool _keepAliveSyncing = false;
+  bool _keepAliveFailureLogged = false;
 
   EvBleController get ble => widget.ble;
 
@@ -53,6 +58,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     _appUpdater = AppUpdater();
     _appUpdater.addListener(_onUpdaterChanged);
     WidgetsBinding.instance.addObserver(this);
+    ble.addListener(_syncKeepAliveFromBle);
     ble.start();
     unawaited(_loadWheelCalibration());
     unawaited(_startTestLog());
@@ -82,6 +88,9 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    ble.removeListener(_syncKeepAliveFromBle);
+    unawaited(RideKeepAlive.stop());
+    _keepAliveActive = false;
     _appUpdater.removeListener(_onUpdaterChanged);
     _appUpdater.dispose();
     _gps.dispose();
@@ -103,7 +112,71 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
       // Transient focus/resume events (for example rotation or a system
       // dialog) must not start network work while BLE links are active.
       unawaited(_appUpdater.checkForUpdate());
+      unawaited(_verifyKeepAliveOnResume());
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(_verifyKeepAliveOnResume());
     }
+  }
+
+  /// The foreground service is only wanted while a link is actually wanted
+  /// (connected or reconnecting) and the user left background recording on.
+  bool get _shouldKeepAlive =>
+      ble.backgroundRecording && (ble.bmsWanted || ble.controllerWanted);
+
+  void _syncKeepAliveFromBle() {
+    final wanted = _shouldKeepAlive;
+    if (wanted == _keepAliveWanted) return;
+    _keepAliveWanted = wanted;
+    unawaited(_runKeepAliveSync());
+  }
+
+  /// Serialises start/stop calls so a quick connect→disconnect cannot leave a
+  /// stale "骑行记录中" notification running or stop a service that was just
+  /// requested.
+  Future<void> _runKeepAliveSync() async {
+    if (_keepAliveSyncing) return;
+    _keepAliveSyncing = true;
+    try {
+      while (true) {
+        final wanted = _keepAliveWanted;
+        if (wanted && !_keepAliveActive) {
+          final ok = await RideKeepAlive.start();
+          if (wanted != _keepAliveWanted) continue;
+          _keepAliveActive = ok;
+          if (ok) {
+            _keepAliveFailureLogged = false;
+            TestLog.instance.add('lifecycle', '后台记录服务：已启动（锁屏/切后台保持连接与行程记录）');
+          } else if (!_keepAliveFailureLogged) {
+            _keepAliveFailureLogged = true;
+            TestLog.instance.add('lifecycle', '后台记录服务：启动失败（目前仅前台记录；回到前台后会再试）');
+          }
+          if (ok) return;
+        }
+        if (!wanted && _keepAliveActive) {
+          await RideKeepAlive.stop();
+          _keepAliveActive = false;
+          _keepAliveFailureLogged = false;
+          TestLog.instance.add('lifecycle', '后台记录服务：已停止');
+          if (_keepAliveWanted != wanted) continue;
+        }
+        return;
+      }
+    } finally {
+      _keepAliveSyncing = false;
+    }
+  }
+
+  /// On resume, check whether the service is still alive. A failed start (for
+  /// example before the notification permission dialog was answered) is
+  /// retried here, where Android always allows starting a foreground service.
+  Future<void> _verifyKeepAliveOnResume() async {
+    if (!_keepAliveWanted || _keepAliveSyncing) return;
+    if (_keepAliveActive) {
+      final running = await RideKeepAlive.isRunning();
+      if (running || _keepAliveWanted == false) return;
+      _keepAliveActive = false;
+    }
+    await _runKeepAliveSync();
   }
 
   @override

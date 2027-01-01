@@ -109,6 +109,7 @@ class TripComputer extends ChangeNotifier {
   static const String _prefsMaxSpeed = 'ev_trip_max_speed_kmh';
   static const String _prefsEnergyWh = 'ev_trip_energy_wh';
   static const String _prefsRideRecords = 'ev_ride_records';
+  static const String _prefsRideInProgress = 'ev_ride_in_progress';
   static const int _maxGapSeconds = 5;
   static const int _idleFinishSeconds = 180;
   static const double _minKmForConsumption = 2.0;
@@ -126,6 +127,7 @@ class TripComputer extends ChangeNotifier {
   bool _disposed = false;
   DateTime? _lastTickAt;
   DateTime? _lastPersistAt;
+  DateTime? _lastRideSnapshotAt;
   String _dayKey = '';
 
   // Current session (app start or since resetSession).
@@ -260,6 +262,36 @@ class TripComputer extends ChangeNotifier {
           // Corrupt history is ignored; today's totals still work.
         }
       }
+      // A ride that was still in progress when the process died (swiped away,
+      // killed by the system, or exited without dispose) is snapshotted every
+      // few seconds. Settle a qualifying snapshot once we are opened again so
+      // a real ride is not lost just because the app did not exit cleanly.
+      final rawActive = prefs.getString(_prefsRideInProgress);
+      if (rawActive != null && rawActive.isNotEmpty) {
+        try {
+          final recovered = RideRecord.tryParse(jsonDecode(rawActive));
+          if (recovered != null &&
+              recovered.distanceKm >= _minRideKm &&
+              recovered.movingMs >= _minRideMovingMs &&
+              !_records.any(
+                (record) => record.startedAt == recovered.startedAt,
+              )) {
+            _records
+              ..add(recovered)
+              ..sort((a, b) => b.startedAt.compareTo(a.startedAt));
+            while (_records.length > _maxRideRecords) {
+              _records.removeLast();
+            }
+          }
+        } catch (_) {
+          // Ignore a corrupt snapshot; it was only a best-effort recovery.
+        }
+        await prefs.remove(_prefsRideInProgress);
+        await prefs.setString(
+          _prefsRideRecords,
+          jsonEncode(_records.map((record) => record.toJson()).toList()),
+        );
+      }
     } catch (_) {
       // Storage unavailable: totals still work for this session in memory.
     }
@@ -346,6 +378,7 @@ class TripComputer extends ChangeNotifier {
     }
     _maybeFinishRide(now);
     _persistMaybe(now);
+    _persistRideSnapshotMaybe(now);
     if (changed) _notify();
   }
 
@@ -396,6 +429,56 @@ class TripComputer extends ChangeNotifier {
     _rideMovingMs = 0;
     _rideMaxSpeedKmh = 0;
     _rideEnergyWh = 0;
+    _lastRideSnapshotAt = null;
+  }
+
+  /// Keeps the in-progress snapshot close to real time (every second while a
+  /// ride is active) so even an abrupt kill loses at most about a second of
+  /// a ride that is right at the 30 s / 0.2 km qualification threshold.
+  void _persistRideSnapshotMaybe(DateTime now) {
+    if (!_rideActive) return;
+    final last = _lastRideSnapshotAt;
+    if (last != null && now.difference(last) < const Duration(seconds: 1)) {
+      return;
+    }
+    _lastRideSnapshotAt = now;
+    unawaited(_persistRideSnapshot());
+  }
+
+  Future<void> _persistRideSnapshot() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final active = _activeRideRecord();
+      if (active == null) {
+        await prefs.remove(_prefsRideInProgress);
+      } else {
+        await prefs.setString(
+          _prefsRideInProgress,
+          jsonEncode(active.toJson()),
+        );
+      }
+    } catch (_) {
+      // Best effort only.
+    }
+  }
+
+  /// The current ride as it would look if it ended at the last movement
+  /// sample. Persisted every few seconds so an abrupt process death does not
+  /// lose the ride; `endedAt` is the last moving time, not the kill time.
+  RideRecord? _activeRideRecord() {
+    final startedAt = _rideStartedAt;
+    final lastMovingAt = _rideLastMovingAt;
+    if (!_rideActive || startedAt == null || lastMovingAt == null) {
+      return null;
+    }
+    return RideRecord(
+      startedAt: startedAt,
+      endedAt: lastMovingAt.isAfter(startedAt) ? lastMovingAt : startedAt,
+      distanceKm: _rideDistanceKm,
+      movingMs: _rideMovingMs,
+      maxSpeedKmh: _rideMaxSpeedKmh,
+      energyWh: _rideEnergyWh,
+    );
   }
 
   void _rollDay(String newDay) {
@@ -466,6 +549,15 @@ class TripComputer extends ChangeNotifier {
         _prefsRideRecords,
         jsonEncode(_records.map((record) => record.toJson()).toList()),
       );
+      final active = _activeRideRecord();
+      if (active == null) {
+        await prefs.remove(_prefsRideInProgress);
+      } else {
+        await prefs.setString(
+          _prefsRideInProgress,
+          jsonEncode(active.toJson()),
+        );
+      }
     } catch (_) {
       // Best effort only.
     }

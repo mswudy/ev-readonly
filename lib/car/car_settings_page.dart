@@ -173,17 +173,31 @@ class CarSettingsPage extends StatelessWidget {
                 ],
               ),
             ),
-            const SectionHeader(title: '定位与辅助'),
+            const SectionHeader(title: '辅助与后台'),
             AppCard(
               padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
-              child: SettingsSwitchRow(
-                icon: Icons.my_location_rounded,
-                title: 'GPS 辅助',
-                subtitle: gps.enabled
-                    ? '${gps.status} · 方向/海拔/速度对照/轮周校准参考 · 仅本机使用'
-                    : '方向/海拔/速度对照/轮周校准参考 · 仅本机使用，不上传',
-                value: gps.enabled,
-                onChanged: (value) => gps.setEnabled(value),
+              child: Column(
+                children: [
+                  SettingsSwitchRow(
+                    icon: Icons.nights_stay_rounded,
+                    title: '后台记录（锁屏/切后台继续）',
+                    subtitle: ble.backgroundRecording
+                        ? '锁屏/切后台继续 BLE 与行程统计；通知栏显示“骑行记录中”，耗电会增加'
+                        : '仅在前台记录；锁屏/切后台会暂停 BLE 与行程统计',
+                    value: ble.backgroundRecording,
+                    onChanged: (value) => ble.setBackgroundRecording(value),
+                  ),
+                  Divider(height: 1, color: theme.colorScheme.outlineVariant),
+                  SettingsSwitchRow(
+                    icon: Icons.my_location_rounded,
+                    title: 'GPS 辅助',
+                    subtitle: gps.enabled
+                        ? '${gps.status} · 方向/海拔/速度对照/轮周校准参考 · 仅本机使用'
+                        : '方向/海拔/速度对照/轮周校准参考 · 仅本机使用，不上传',
+                    value: gps.enabled,
+                    onChanged: (value) => gps.setEnabled(value),
+                  ),
+                ],
               ),
             ),
             const SectionHeader(title: '诊断日志上传'),

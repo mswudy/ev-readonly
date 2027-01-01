@@ -32,6 +32,19 @@ class MainActivity : FlutterActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    /**
+     * The Dart ride recorder lives in this activity's Flutter engine. When the
+     * activity is destroyed (Back / finish(), or the system tearing it down),
+     * that engine is gone too, so the foreground service must not keep a stale
+     * "骑行记录中" notification alive. Home and screen-off only stop the
+     * activity, so normal background recording is unaffected; rotations are
+     * handled in place via android:configChanges.
+     */
+    override fun onDestroy() {
+        stopService(Intent(this, RideKeepAliveService::class.java))
+        super.onDestroy()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
@@ -88,16 +101,17 @@ class MainActivity : FlutterActivity() {
         if (requestCode != REQUEST_POST_NOTIFICATIONS) return
         val pending = pendingKeepAliveStart ?: return
         pendingKeepAliveStart = null
-        val granted = grantResults.isNotEmpty() &&
-            grantResults[0] == PackageManager.PERMISSION_GRANTED
-        pending.success(if (granted) startKeepAliveService() else false)
+        // Starting a foreground service does not require POST_NOTIFICATIONS:
+        // when the user declines, the service still runs but Android simply
+        // hides its ongoing notification. Background ride recording is more
+        // valuable than the notification, so always start it.
+        pending.success(startKeepAliveService())
     }
 
     /**
      * Android 13+ requires POST_NOTIFICATIONS for a visible ongoing
-     * notification. We request it before starting the service and refuse to
-     * arm the background keepalive if the user denies it; foreground recording
-     * still works without a notification.
+     * notification. We request it before starting the service, but still start
+     * the service if the user denies it (the notification is then hidden).
      */
     private fun handleKeepAliveStart(result: MethodChannel.Result) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&

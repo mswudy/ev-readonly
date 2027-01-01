@@ -13,9 +13,11 @@ class RideKeepAlive {
     'evreadonly/ride_keepalive',
   );
 
-  /// Requests a connected-device foreground service (and POST_NOTIFICATIONS on
-  /// Android 13+). Returns false when permission is denied, the app is not
-  /// allowed to start a foreground service, or the platform has no handler.
+  /// Requests a connected-device foreground service. On Android 13+ this also
+  /// asks for POST_NOTIFICATIONS first; if the user declines, the service still
+  /// starts and the ongoing notification is simply hidden. Returns false when
+  /// Android refuses to start the service (for example from the background) or
+  /// when the platform has no handler.
   static Future<bool> start() async {
     try {
       return await _channel.invokeMethod<bool>('start') ?? false;

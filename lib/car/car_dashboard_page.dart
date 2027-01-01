@@ -167,6 +167,7 @@ class _CarDashboardPageState extends State<CarDashboardPage> {
                         trip: widget.trip,
                         gps: widget.gps,
                         landscape: landscape,
+                        backgroundRecording: widget.ble.backgroundRecording,
                       ),
                     ],
                   ),
@@ -1275,12 +1276,14 @@ class _TripPage extends StatelessWidget {
     required this.trip,
     required this.gps,
     required this.landscape,
+    required this.backgroundRecording,
   });
 
   final CarTelemetry telemetry;
   final TripComputer trip;
   final GpsService gps;
   final bool landscape;
+  final bool backgroundRecording;
 
   Future<void> _confirmReset(
     BuildContext context, {
@@ -1331,7 +1334,7 @@ class _TripPage extends StatelessWidget {
     );
     final todayCard = _TripCard(
       title: '今日',
-      subtitle: '本机记录 · 仅前台',
+      subtitle: backgroundRecording ? '本机记录 · 支持后台' : '本机记录 · 仅前台',
       distance: trip.todayDistanceText,
       duration: trip.todayDurationText,
       facts: <(String, String)>[
@@ -1354,7 +1357,8 @@ class _TripPage extends StatelessWidget {
     final note = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Text(
-        '仅在前台且蓝牙数据新鲜时计入；切到后台、锁屏或断连超过 5 秒的时段不计。'
+        '${backgroundRecording ? '开启后台记录：锁屏/切后台会继续记录（建议允许通知，以便看到“骑行记录中”）' : '仅在前台且蓝牙数据新鲜时计入；切到后台、锁屏会暂停记录'}；'
+        '断连超过 5 秒的时段不计。'
         '里程由控制器转速与后轮周长换算，载重/胎压/磨损会让实际值有约 ±2–3% 差异。',
         style: Theme.of(context).textTheme.bodySmall
             ?.copyWith(fontSize: 12, height: 1.35),
