@@ -129,6 +129,20 @@ class _DeviceSettingsPageState extends State<DeviceSettingsPage> {
               name: ble.controllerName,
               phase: ble.controllerPhase,
             ),
+            if (ble.bmsError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                '彦阳 BMS：${ble.bmsError}',
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
+              ),
+            ],
+            if (ble.controllerError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                '凌博控制器：${ble.controllerError}',
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
+              ),
+            ],
             const SizedBox(height: 14),
             Row(
               children: [
