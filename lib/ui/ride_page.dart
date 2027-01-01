@@ -405,28 +405,24 @@ class _RidePageState extends State<RidePage> {
           Text('开始使用', style: theme.textTheme.titleLarge),
           const SizedBox(height: 4),
           Text(
-            '连接设备或登录极核云端后，这里会显示电量、预计续航、保护板与控制器读数。',
+            '两步完成设置；之后打开 App 会自动连接设备并刷新云端数据。',
             style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
           ),
-          const SizedBox(height: 14),
-          const _OnboardingStep(
-            number: '1',
-            title: '连接并自动重连蓝牙',
-            subtitle: '在「设置」中选择彦阳 BMS 与凌博控制器并输入一次 6 位密码；之后打开 App 会自动连接。',
+          const SizedBox(height: AppSpace.sm),
+          _SetupHintRow(
+            icon: Icons.bluetooth,
+            title: '蓝牙设备',
+            subtitle: '选择彦阳保护板与凌博控制器，保存 6 位密码',
+            onTap: widget.onOpenSettings,
           ),
-          const SizedBox(height: 12),
-          const _OnboardingStep(
-            number: '2',
-            title: '登录极核云端',
-            subtitle: '在「设置」→「极核云端账号」短信登录；可设置自动签到与云端数据刷新间隔。',
+          const SizedBox(height: AppSpace.xs),
+          _SetupHintRow(
+            icon: Icons.cloud_outlined,
+            title: '极核云端账号',
+            subtitle: '手机号登录，自动签到并查看云端数据',
+            onTap: widget.onOpenSettings,
           ),
-          const SizedBox(height: 12),
-          const _OnboardingStep(
-            number: '3',
-            title: '一屏看全',
-            subtitle: '上方圆环显示 SOC、实时功率与预计续航；中间并列显示保护板与控制器的实时读数；下方是云端的总里程与位置。',
-          ),
-          const SizedBox(height: 16),
+          const SizedBox(height: AppSpace.md),
           if (widget.onOpenSettings != null)
             FilledButton(
               onPressed: widget.onOpenSettings,
@@ -1155,62 +1151,87 @@ class CloudSummaryCard extends StatelessWidget {
   }
 }
 
-class _OnboardingStep extends StatelessWidget {
-  const _OnboardingStep({
-    required this.number,
+/// One of the two first-run setup shortcuts on the empty dashboard: a round
+/// icon, a bold title and a short supporting line. Both rows call the same
+/// `onOpenSettings` as the button below (the settings hub, no deep link), so
+/// the home page stays decoupled from the settings pages. The whole row is a
+/// single button for semantics and is at least 44 pt tall.
+class _SetupHintRow extends StatelessWidget {
+  const _SetupHintRow({
+    required this.icon,
     required this.title,
     required this.subtitle,
+    required this.onTap,
   });
 
-  final String number;
+  final IconData icon;
   final String title;
   final String subtitle;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          width: 26,
-          height: 26,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: scheme.primaryContainer,
-            shape: BoxShape.circle,
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpace.sm),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: scheme.primaryContainer,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, size: 19, color: scheme.onPrimaryContainer),
           ),
-          child: Text(
-            number,
-            style: TextStyle(
-              color: scheme.onPrimaryContainer,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
+          const SizedBox(width: AppSpace.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontSize: 12.5,
+                    height: 1.35,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
             ),
           ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: theme.textTheme.bodyLarge?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  fontSize: 15,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
-              ),
-            ],
-          ),
-        ),
-      ],
+          if (onTap != null) ...[
+            const SizedBox(width: AppSpace.xs),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: scheme.onSurfaceVariant,
+            ),
+          ],
+        ],
+      ),
+    );
+    if (onTap == null) return row;
+    return Semantics(
+      button: true,
+      label: '$title，$subtitle',
+      excludeSemantics: true,
+      onTap: onTap,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: row,
+      ),
     );
   }
 }

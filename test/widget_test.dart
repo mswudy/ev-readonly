@@ -30,6 +30,19 @@ void main() {
       expect(find.text('我的车辆'), findsOneWidget);
       expect(find.text('开始使用'), findsOneWidget);
       expect(find.text('前往设置'), findsOneWidget);
+      // First-run onboarding is a compact two-row card, not a three-step
+      // essay. Both rows name the settings entry they lead to and share the
+      // same "go to settings" action.
+      expect(find.text('两步完成设置；之后打开 App 会自动连接设备并刷新云端数据。'), findsOneWidget);
+      expect(find.byIcon(Icons.bluetooth), findsOneWidget);
+      expect(find.byIcon(Icons.cloud_outlined), findsOneWidget);
+      expect(find.text('蓝牙设备'), findsOneWidget);
+      expect(find.text('极核云端账号'), findsOneWidget);
+      expect(find.text('选择彦阳保护板与凌博控制器，保存 6 位密码'), findsOneWidget);
+      expect(find.text('手机号登录，自动签到并查看云端数据'), findsOneWidget);
+      for (final old in <String>['连接并自动重连蓝牙', '登录极核云端', '一屏看全']) {
+        expect(find.text(old), findsNothing, reason: old);
+      }
       expect(find.text('骑行'), findsOneWidget);
       expect(find.text('设置'), findsOneWidget);
       // Connection controls are not on the home tab.
@@ -85,4 +98,30 @@ void main() {
       expect(find.text('车况'), findsOneWidget);
     },
   );
+
+  testWidgets('the first-run card sends the user to the settings hub', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(EvReadonlyApp(ble: EvBleController()));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('前往设置').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('前往设置'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // The Settings hub, not the old long form and not a BLE / cloud subpage.
+    expect(find.text('蓝牙设备').hitTestable(), findsOneWidget);
+    expect(find.text('极核云端账号').hitTestable(), findsOneWidget);
+    expect(find.text('自动签到').hitTestable(), findsOneWidget);
+    expect(find.text('扫描附近蓝牙'), findsNothing);
+    expect(find.text('连接极核账号'), findsNothing);
+    // The onboarding card belongs to the (now hidden) home tab.
+    expect(find.text('开始使用'), findsNothing);
+  });
 }
