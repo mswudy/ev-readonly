@@ -106,6 +106,15 @@ void main() {
       expect(activity, contains('ACTION_MANAGE_UNKNOWN_APP_SOURCES'));
       expect(activity, contains('FileProvider.getUriForFile'));
       expect(activity, contains('"signature_mismatch"'));
+      // Android 9/10 only parse archive certificates with GET_SIGNATURES;
+      // requesting both flags and falling back avoids a false mismatch.
+      expect(
+        activity,
+        contains(
+          'PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES',
+        ),
+      );
+      expect(activity, contains('info.signatures ?: return emptySet()'));
     });
 
     test('background sign-in stays iOS-only; Android is offline', () {

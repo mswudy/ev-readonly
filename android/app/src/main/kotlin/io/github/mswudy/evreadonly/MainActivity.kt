@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -220,17 +221,32 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun signingCertSha256(info: PackageInfo): Set<String> {
-        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val signing = info.signingInfo ?: return emptySet()
-            if (signing.hasMultipleSigners()) {
-                signing.apkContentsSigners
+        val signatures: Array<Signature> =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signing = info.signingInfo
+                val modern = if (signing != null) {
+                    if (signing.hasMultipleSigners()) {
+                        signing.apkContentsSigners
+                    } else {
+                        signing.signingCertificateHistory
+                    }
+                } else {
+                    emptyArray()
+                }
+                if (modern.isNotEmpty()) {
+                    modern
+                } else {
+                    // Android 9/10 only populate certificates for an APK
+                    // archive when GET_SIGNATURES is requested. Some OEM
+                    // builds also leave signingInfo null. Fall back to the
+                    // legacy signatures instead of misreporting a mismatch.
+                    @Suppress("DEPRECATION")
+                    info.signatures ?: return emptySet()
+                }
             } else {
-                signing.signingCertificateHistory
+                @Suppress("DEPRECATION")
+                info.signatures ?: return emptySet()
             }
-        } else {
-            @Suppress("DEPRECATION")
-            info.signatures ?: return emptySet()
-        }
         return signatures.map { signature ->
             MessageDigest.getInstance("SHA-256")
                 .digest(signature.toByteArray())
@@ -252,20 +268,17 @@ class MainActivity : FlutterActivity() {
         if (!apk.path.startsWith(updatesDir.path + File.separator) || !apk.isFile) {
             return "invalid_path"
         }
-        val archiveFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES
+        // API 28/29's getPackageArchiveInfo only parses certificates when
+        // GET_SIGNATURES is requested; Android 11+ accepts either flag. Ask
+        // for both so the archive check works on every Android version.
+        @Suppress("DEPRECATION")
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
         } else {
-            @Suppress("DEPRECATION")
-            PackageManager.GET_SIGNATURES
-        }
-        val currentFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES
-        } else {
-            @Suppress("DEPRECATION")
             PackageManager.GET_SIGNATURES
         }
         val archive = try {
-            packageManager.getPackageArchiveInfo(apk.absolutePath, archiveFlags)
+            packageManager.getPackageArchiveInfo(apk.absolutePath, flags)
         } catch (_: Exception) {
             null
         } ?: return "invalid_apk"
@@ -278,7 +291,7 @@ class MainActivity : FlutterActivity() {
         }
         if (archiveCode <= currentVersionCode()) return "not_newer"
         val currentCerts = try {
-            signingCertSha256(packageManager.getPackageInfo(packageName, currentFlags))
+            signingCertSha256(packageManager.getPackageInfo(packageName, flags))
         } catch (_: Exception) {
             emptySet<String>()
         }
