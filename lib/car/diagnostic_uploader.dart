@@ -7,6 +7,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../diagnostics/test_log.dart';
+import 'car_platform.dart';
 
 /// Diagnostic-log upload defaults. The endpoint is not a secret; the bearer
 /// token is injected at build time (`--dart-define=EV_LOG_TOKEN=...` or
@@ -22,6 +23,15 @@ const String kDiagnosticUploadToken = String.fromEnvironment(
 const String kDiagnosticUploadDevice = 'android-car';
 const String kDiagnosticUploadEnabledKey = 'ev_diag_upload_enabled';
 
+/// Device tag sent with each upload. Explicit [device] wins; otherwise the
+/// running platform decides (`ios-car` on iOS, `android-car` everywhere else,
+/// including host tests).
+String diagnosticUploadDevice({String? device, bool? isIOS}) {
+  final fallback = carIsIOS(isIOS) ? 'ios-car' : kDiagnosticUploadDevice;
+  final trimmed = device?.trim();
+  return (trimmed == null || trimmed.isEmpty) ? fallback : trimmed;
+}
+
 /// Uploads the local BLE test diary to the user's N1 over HTTPS.
 ///
 /// It never touches ZEEHO cloud APIs and never changes the car dashboard's
@@ -31,6 +41,8 @@ class DiagnosticUploader extends ChangeNotifier {
   DiagnosticUploader({
     String? endpoint,
     String? token,
+    String? device,
+    bool? isIOS,
     this.client,
     // 60 s instead of 20 s: less mobile-data radio activity while the weak BLE
     // links are active, and the local diary buffer holds ~10 minutes anyway.
@@ -38,12 +50,14 @@ class DiagnosticUploader extends ChangeNotifier {
     this.initialDelay = const Duration(seconds: 4),
   }) : endpoint = (endpoint ?? kDiagnosticUploadEndpoint).trim(),
        token = (token ?? kDiagnosticUploadToken).trim(),
+       device = diagnosticUploadDevice(device: device, isIOS: isIOS),
        assert(interval > Duration.zero) {
     _status = configured ? '待上传' : '未配置上传地址或令牌';
   }
 
   final String endpoint;
   final String token;
+  final String device;
   final Duration interval;
   final Duration initialDelay;
   final http.Client? client;
@@ -159,7 +173,7 @@ class DiagnosticUploader extends ChangeNotifier {
     try {
       final httpClient = client ?? (_runtimeClient ??= http.Client());
       final payload = <String, Object>{
-        'device': kDiagnosticUploadDevice,
+        'device': device,
         'appVersion': _appVersion,
         'capturedAt': DateTime.now().toUtc().toIso8601String(),
         'log': text,

@@ -9,21 +9,33 @@ import '../ride/ride_keepalive_android.dart';
 import 'app_updater.dart';
 import 'car_dashboard_page.dart';
 import 'car_metrics.dart';
+import 'car_platform.dart';
 import 'car_settings_page.dart';
 import 'diagnostic_uploader.dart';
 import 'gps_service.dart';
 import 'trip_computer.dart';
 
-/// Root of the offline Android car edition.
+/// Root of the offline car edition (Android and iOS).
 ///
 /// Two local destinations only: the live dashboard and local settings. The
 /// layout switches between a bottom tab bar (portrait) and a compact left rail
 /// (landscape); the same state/controllers are kept in an [IndexedStack], so
 /// rotating the device never reconnects BLE.
 class CarHomePage extends StatefulWidget {
-  const CarHomePage({super.key, required this.ble});
+  const CarHomePage({
+    super.key,
+    required this.ble,
+    this.isIOS,
+    this.appUpdater,
+  });
 
   final EvBleController ble;
+
+  /// Platform override for tests; null derives from the running platform.
+  final bool? isIOS;
+
+  /// Optional updater override for tests; production builds create their own.
+  final AppUpdater? appUpdater;
 
   @override
   State<CarHomePage> createState() => _CarHomePageState();
@@ -36,6 +48,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   late final ValueNotifier<int> _wheelCircumferenceMm;
   late final DiagnosticUploader _diagnosticUploader;
   late final AppUpdater _appUpdater;
+  late final bool _ownsAppUpdater;
   late final TripComputer _trip;
   late final GpsService _gps;
   int? _promptedUpdateVersion;
@@ -47,25 +60,32 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   bool _keepAliveFailureLogged = false;
 
   EvBleController get ble => widget.ble;
+  bool get _isIOS => carIsIOS(widget.isIOS);
 
   @override
   void initState() {
     super.initState();
     _wheelCircumferenceMm = ValueNotifier<int>(kCarDefaultWheelCircumferenceMm);
     _trip = TripComputer(ble: ble, wheelCircumferenceMm: _wheelCircumferenceMm);
-    _gps = GpsService();
-    _diagnosticUploader = DiagnosticUploader();
-    _appUpdater = AppUpdater();
-    _appUpdater.addListener(_onUpdaterChanged);
+    _gps = GpsService(isIOS: _isIOS);
+    _diagnosticUploader = DiagnosticUploader(isIOS: _isIOS);
+    _appUpdater = widget.appUpdater ?? AppUpdater();
+    _ownsAppUpdater = widget.appUpdater == null;
     WidgetsBinding.instance.addObserver(this);
-    ble.addListener(_syncKeepAliveFromBle);
     ble.start();
     unawaited(_loadWheelCalibration());
     unawaited(_startTestLog());
     unawaited(_trip.start());
     unawaited(_gps.start());
     unawaited(_diagnosticUploader.start());
-    unawaited(_appUpdater.start());
+    // The updater downloads Android APKs and the keep-alive bridge drives the
+    // Android foreground service. Neither exists on iOS, so iOS never starts
+    // them and never touches their platform channels.
+    if (!_isIOS) {
+      _appUpdater.addListener(_onUpdaterChanged);
+      ble.addListener(_syncKeepAliveFromBle);
+      unawaited(_appUpdater.start());
+    }
   }
 
   Future<void> _loadWheelCalibration() async {
@@ -88,11 +108,13 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    ble.removeListener(_syncKeepAliveFromBle);
-    unawaited(RideKeepAlive.stop());
+    if (!_isIOS) {
+      ble.removeListener(_syncKeepAliveFromBle);
+      unawaited(RideKeepAlive.stop());
+    }
     _keepAliveActive = false;
     _appUpdater.removeListener(_onUpdaterChanged);
-    _appUpdater.dispose();
+    if (_ownsAppUpdater) _appUpdater.dispose();
     _gps.dispose();
     _trip.dispose();
     _wheelCircumferenceMm.dispose();
@@ -106,6 +128,9 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _wasBackgrounded = true;
+    } else if (state == AppLifecycleState.resumed && _isIOS) {
+      _wasBackgrounded = false;
+      // iOS has no APK updater and no Android foreground service to verify.
     } else if (state == AppLifecycleState.resumed && _wasBackgrounded) {
       _wasBackgrounded = false;
       // Only a real background→foreground transition checks for updates.
@@ -121,9 +146,12 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   /// The foreground service is only wanted while a link is actually wanted
   /// (connected or reconnecting) and the user left background recording on.
   bool get _shouldKeepAlive =>
-      ble.backgroundRecording && (ble.bmsWanted || ble.controllerWanted);
+      !_isIOS &&
+      ble.backgroundRecording &&
+      (ble.bmsWanted || ble.controllerWanted);
 
   void _syncKeepAliveFromBle() {
+    if (_isIOS) return;
     final wanted = _shouldKeepAlive;
     if (wanted == _keepAliveWanted) return;
     _keepAliveWanted = wanted;
@@ -134,6 +162,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   /// stale "骑行记录中" notification running or stop a service that was just
   /// requested.
   Future<void> _runKeepAliveSync() async {
+    if (_isIOS) return;
     if (_keepAliveSyncing) return;
     _keepAliveSyncing = true;
     try {
@@ -170,6 +199,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   /// example before the notification permission dialog was answered) is
   /// retried here, where Android always allows starting a foreground service.
   Future<void> _verifyKeepAliveOnResume() async {
+    if (_isIOS) return;
     if (!_keepAliveWanted || _keepAliveSyncing) return;
     if (_keepAliveActive) {
       final running = await RideKeepAlive.isRunning();
@@ -196,6 +226,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   }
 
   void _onUpdaterChanged() {
+    if (_isIOS) return;
     final info = _appUpdater.info;
     if (!_appUpdater.hasUpdate || info == null) return;
     if (_promptedUpdateVersion == info.versionCode) return;
@@ -217,7 +248,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     if (_index == value) return;
     TestLog.instance.add('ui', '切换标签：${value == 0 ? '骑行' : '设置'}');
     setState(() => _index = value);
-    if (value == 1) unawaited(_appUpdater.checkForUpdate());
+    if (value == 1 && !_isIOS) unawaited(_appUpdater.checkForUpdate());
   }
 
   @override
@@ -233,7 +264,8 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
               wheelCircumferenceMm: _wheelCircumferenceMm,
               trip: _trip,
               gps: _gps,
-              appUpdater: _appUpdater,
+              isIOS: _isIOS,
+              appUpdater: _isIOS ? null : _appUpdater,
               onOpenSettings: () => _selectTab(1),
             ),
             CarSettingsPage(
@@ -242,6 +274,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
               diagnosticUploader: _diagnosticUploader,
               appUpdater: _appUpdater,
               gps: _gps,
+              isIOS: _isIOS,
             ),
           ],
         );

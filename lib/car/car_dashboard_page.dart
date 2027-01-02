@@ -13,7 +13,7 @@ import 'car_telemetry.dart';
 import 'gps_service.dart';
 import 'trip_computer.dart';
 
-/// Local-first Android car dashboard.
+/// Local-first car dashboard (Android and iOS).
 ///
 /// Four sub-pages live inside the "riding" tab: overview, battery, motor and
 /// trip. The original vehicle dash already shows speed/time, so the overview
@@ -29,6 +29,7 @@ class CarDashboardPage extends StatefulWidget {
     required this.gps,
     this.appUpdater,
     this.onOpenSettings,
+    this.isIOS = false,
   });
 
   final EvBleController ble;
@@ -37,6 +38,7 @@ class CarDashboardPage extends StatefulWidget {
   final GpsService gps;
   final AppUpdater? appUpdater;
   final VoidCallback? onOpenSettings;
+  final bool isIOS;
 
   @override
   State<CarDashboardPage> createState() => _CarDashboardPageState();
@@ -168,6 +170,7 @@ class _CarDashboardPageState extends State<CarDashboardPage> {
                         gps: widget.gps,
                         landscape: landscape,
                         backgroundRecording: widget.ble.backgroundRecording,
+                        isIOS: widget.isIOS,
                       ),
                     ],
                   ),
@@ -1277,6 +1280,7 @@ class _TripPage extends StatelessWidget {
     required this.gps,
     required this.landscape,
     required this.backgroundRecording,
+    required this.isIOS,
   });
 
   final CarTelemetry telemetry;
@@ -1284,6 +1288,7 @@ class _TripPage extends StatelessWidget {
   final GpsService gps;
   final bool landscape;
   final bool backgroundRecording;
+  final bool isIOS;
 
   Future<void> _confirmReset(
     BuildContext context, {
@@ -1357,7 +1362,7 @@ class _TripPage extends StatelessWidget {
     final note = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Text(
-        '${backgroundRecording ? '开启后台记录：锁屏/切后台会继续记录（建议允许通知，以便看到“骑行记录中”）' : '仅在前台且蓝牙数据新鲜时计入；切到后台、锁屏会暂停记录'}；'
+        '${backgroundRecording ? (isIOS ? '开启后台记录：锁屏/切后台会继续记录（系统蓝牙后台）；耗电会增加' : '开启后台记录：锁屏/切后台会继续记录（建议允许通知，以便看到“骑行记录中”）') : '仅在前台且蓝牙数据新鲜时计入；切到后台、锁屏会暂停记录'}；'
         '断连超过 5 秒的时段不计。'
         '里程由控制器转速与后轮周长换算，载重/胎压/磨损会让实际值有约 ±2–3% 差异。',
         style: Theme.of(context).textTheme.bodySmall

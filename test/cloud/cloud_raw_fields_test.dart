@@ -144,9 +144,11 @@ void main() {
       expect(source, contains('void zeehoBackgroundCallbackDispatcher()'));
       expect(source, contains('runBackgroundCheckin()'));
       expect(source, contains('zeehoSigninTaskIdFor(bundleId)'));
+      // Neither platform starts the ZEEHO cloud app or its background
+      // sign-in task any more; the dispatcher is retained only for history.
       final mainSource = File('lib/main.dart').readAsStringSync();
-      expect(mainSource, contains('PackageInfo.fromPlatform()'));
-      expect(mainSource, contains('packageName'));
+      expect(mainSource, isNot(contains('initBackgroundTasks')));
+      expect(mainSource, isNot(contains('_setupBackgroundTasks')));
     });
   });
 }

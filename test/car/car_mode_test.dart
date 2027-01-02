@@ -232,9 +232,12 @@ void main() {
   });
 
   group('offline car UI', () {
-    test('Android entry point selects the offline car app', () {
+    test('the offline car app is the only entry point on Android and iOS', () {
       final main = File('lib/main.dart').readAsStringSync();
-      expect(main, contains('Platform.isAndroid ? CarApp'));
+      expect(main, contains('runApp(CarApp(ble: EvBleController()))'));
+      expect(main, isNot(contains('Platform.isAndroid ? CarApp')));
+      expect(main, isNot(contains('_setupBackgroundTasks')));
+      expect(main, isNot(contains('EvReadonlyApp(ble: ble)')));
     });
 
     testWidgets('portrait overview is local-only and has no cloud entry', (

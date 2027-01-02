@@ -5,7 +5,33 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../diagnostics/test_log.dart';
+import 'car_platform.dart';
 import 'gps_telemetry.dart';
+
+/// Foreground location settings for the car edition.
+///
+/// iOS must use [AppleSettings]; the geolocator default there would be
+/// `allowBackgroundLocationUpdates = true`, which silently asks iOS to keep
+/// the location stream running in the background. Background GPS is a
+/// separate, explicit opt-in that lands with the native background engine, so
+/// this foreground path keeps it off. Android keeps its existing settings.
+LocationSettings gpsLocationSettings({required bool isIOS}) {
+  if (isIOS) {
+    return AppleSettings(
+      accuracy: LocationAccuracy.high,
+      distanceFilter: 0,
+      pauseLocationUpdatesAutomatically: false,
+      allowBackgroundLocationUpdates: false,
+      showBackgroundLocationIndicator: false,
+    );
+  }
+  return AndroidSettings(
+    accuracy: LocationAccuracy.high,
+    distanceFilter: 0,
+    intervalDuration: const Duration(seconds: 1),
+    forceLocationManager: true,
+  );
+}
 
 enum GpsState {
   off,
@@ -27,13 +53,17 @@ enum GpsState {
 /// Diagnostics in the test diary deliberately contain only state/accuracy/
 /// speed/altitude — never the raw latitude/longitude.
 class GpsService extends ChangeNotifier {
-  GpsService({bool? initiallyEnabled}) : _enabledOverride = initiallyEnabled;
+  GpsService({bool? initiallyEnabled, bool? isIOS})
+    : _enabledOverride = initiallyEnabled,
+      _isIOSOverride = isIOS;
 
   static const String _prefsKey = 'ev_gps_enabled';
   static const Duration _staleAfter = Duration(seconds: 5);
   static const Duration _lostAfter = Duration(seconds: 10);
 
   final bool? _enabledOverride;
+  final bool? _isIOSOverride;
+  bool get _isIOS => carIsIOS(_isIOSOverride);
   bool _started = false;
   bool _disposed = false;
   bool _enabled = false;
@@ -179,12 +209,7 @@ class GpsService extends ChangeNotifier {
       _setState(GpsState.waiting, '等待 GPS 定位…');
       _subscription =
           Geolocator.getPositionStream(
-            locationSettings: AndroidSettings(
-              accuracy: LocationAccuracy.high,
-              distanceFilter: 0,
-              intervalDuration: const Duration(seconds: 1),
-              forceLocationManager: true,
-            ),
+            locationSettings: gpsLocationSettings(isIOS: _isIOS),
           ).listen(
             _onPosition,
             onError: (Object error) {

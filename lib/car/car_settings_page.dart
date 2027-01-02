@@ -14,9 +14,9 @@ import 'car_telemetry.dart';
 import 'diagnostic_uploader.dart';
 import 'gps_service.dart';
 
-/// Settings hub for the local-first Android car edition. Only local Bluetooth,
-/// wheel calibration, diagnostics, the optional diagnostic-log upload and
-/// updates downloaded from the user's own N1 live here.
+/// Settings hub for the local-first car edition. Only local Bluetooth, wheel
+/// calibration, diagnostics and the optional diagnostic-log upload live here;
+/// the Android APK updater appears only on Android.
 class CarSettingsPage extends StatelessWidget {
   const CarSettingsPage({
     super.key,
@@ -25,6 +25,7 @@ class CarSettingsPage extends StatelessWidget {
     required this.diagnosticUploader,
     required this.appUpdater,
     required this.gps,
+    this.isIOS = false,
   });
 
   final EvBleController ble;
@@ -32,6 +33,7 @@ class CarSettingsPage extends StatelessWidget {
   final DiagnosticUploader diagnosticUploader;
   final AppUpdater appUpdater;
   final GpsService gps;
+  final bool isIOS;
 
   static const String _wheelPresetKey = 'ev_ride_wheel_preset';
   static const String _wheelCircumferenceKey = 'ev_ride_wheel_circumference_mm';
@@ -129,7 +131,7 @@ class CarSettingsPage extends StatelessWidget {
                       MaterialPageRoute<void>(
                         builder: (_) => BluetoothSettingsPage(
                           ble: ble,
-                          storageLabel: '安全存储',
+                          storageLabel: isIOS ? '钥匙串' : '安全存储',
                         ),
                       ),
                     ),
@@ -166,7 +168,7 @@ class CarSettingsPage extends StatelessWidget {
                     subtitle: '纯本地、只读、隐私边界',
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
-                        builder: (_) => const CarAboutPage(),
+                        builder: (_) => CarAboutPage(isIOS: isIOS),
                       ),
                     ),
                   ),
@@ -182,7 +184,9 @@ class CarSettingsPage extends StatelessWidget {
                     icon: Icons.nights_stay_rounded,
                     title: '后台记录（锁屏/切后台继续）',
                     subtitle: ble.backgroundRecording
-                        ? '锁屏/切后台继续 BLE 与行程统计；通知栏显示“骑行记录中”，耗电会增加'
+                        ? (isIOS
+                              ? '锁屏/切后台继续记录（系统蓝牙后台）；耗电会增加'
+                              : '锁屏/切后台继续 BLE 与行程统计；通知栏显示“骑行记录中”，耗电会增加')
                         : '仅在前台记录；锁屏/切后台会暂停 BLE 与行程统计',
                     value: ble.backgroundRecording,
                     onChanged: (value) => ble.setBackgroundRecording(value),
@@ -226,32 +230,37 @@ class CarSettingsPage extends StatelessWidget {
                 ],
               ),
             ),
-            const SectionHeader(title: '应用更新'),
-            AppCard(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
-              child: Column(
-                children: [
-                  SettingsNavRow(
-                    icon: Icons.system_update_rounded,
-                    title: '检查更新',
-                    subtitle: appUpdater.configured
-                        ? '${appUpdater.status} · 当前 ${appUpdater.currentVersionLabel}'
-                        : '未配置更新地址或令牌',
-                    onTap: () => appUpdater.checkForUpdate(force: true),
-                  ),
-                  if (appUpdater.hasUpdate && appUpdater.info != null) ...[
-                    Divider(height: 1, color: theme.colorScheme.outlineVariant),
-                    _UpdateCard(
-                      updater: appUpdater,
-                      onInstall: () => _downloadAndInstallUpdate(context),
+            if (!isIOS) ...[
+              const SectionHeader(title: '应用更新'),
+              AppCard(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+                child: Column(
+                  children: [
+                    SettingsNavRow(
+                      icon: Icons.system_update_rounded,
+                      title: '检查更新',
+                      subtitle: appUpdater.configured
+                          ? '${appUpdater.status} · 当前 ${appUpdater.currentVersionLabel}'
+                          : '未配置更新地址或令牌',
+                      onTap: () => appUpdater.checkForUpdate(force: true),
                     ),
+                    if (appUpdater.hasUpdate && appUpdater.info != null) ...[
+                      Divider(
+                        height: 1,
+                        color: theme.colorScheme.outlineVariant,
+                      ),
+                      _UpdateCard(
+                        updater: appUpdater,
+                        onInstall: () => _downloadAndInstallUpdate(context),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
+            ],
             const SizedBox(height: AppSpace.lg),
             Text(
-              '车机模式不登录极核账号，仪表数据只来自车辆蓝牙；测试记录只在本机，开启上传后才会发送到你的 N1；更新只从你的 N1 下载并校验签名。',
+              isIOS ? '纯本地车机版不登录极核账号，仪表数据只来自车辆蓝牙；测试记录只在本机，开启上传后才会发送到你的 N1。' : '车机模式不登录极核账号，仪表数据只来自车辆蓝牙；测试记录只在本机，开启上传后才会发送到你的 N1；更新只从你的 N1 下载并校验签名。',
               style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
             ),
           ],
@@ -563,7 +572,9 @@ class _WheelOptionTile extends StatelessWidget {
 }
 
 class CarAboutPage extends StatelessWidget {
-  const CarAboutPage({super.key});
+  const CarAboutPage({super.key, this.isIOS = false});
+
+  final bool isIOS;
 
   @override
   Widget build(BuildContext context) {
@@ -589,7 +600,9 @@ class CarAboutPage extends StatelessWidget {
             const SectionHeader(title: '本地存储'),
             AppCard(
               child: Text(
-                '凌博连接密码只保存在本机安全存储，不写入日志。测试记录仅保存在本机，不记录密码、验证码或账号 token。',
+                isIOS
+                    ? '凌博连接密码只保存在本机钥匙串，不写入日志。测试记录仅保存在本机，不记录密码、验证码或账号 token。'
+                    : '凌博连接密码只保存在本机安全存储，不写入日志。测试记录仅保存在本机，不记录密码、验证码或账号 token。',
                 style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
               ),
             ),
