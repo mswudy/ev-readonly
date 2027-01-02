@@ -72,6 +72,14 @@ void main() {
         manifest,
         contains('android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE'),
       );
+      expect(
+        manifest,
+        contains('android.permission.FOREGROUND_SERVICE_LOCATION'),
+      );
+      expect(
+        manifest,
+        contains('android.permission.ACCESS_BACKGROUND_LOCATION'),
+      );
       expect(manifest, contains('android.permission.WAKE_LOCK'));
       expect(manifest, contains('android.hardware.bluetooth_le'));
       // In-app update packages downloaded from the user's N1.
@@ -146,7 +154,7 @@ void main() {
       expect(manifest, contains('android:name=".RideKeepAliveService"'));
       expect(
         manifest,
-        contains('android:foregroundServiceType="connectedDevice"'),
+        contains('android:foregroundServiceType="connectedDevice|location"'),
       );
       expect(manifest, contains('android:exported="false"'));
       expect(manifest, contains('android:stopWithTask="true"'));
@@ -163,6 +171,9 @@ void main() {
       expect(service, contains('startForeground'));
       expect(service, contains('骑行记录中'));
       expect(service, contains('正在本机记录里程、时速与电耗'));
+      expect(service, contains('正在本机记录里程、时速、电耗与位置（不上传）'));
+      expect(service, contains('EXTRA_WITH_LOCATION'));
+      expect(service, contains('FOREGROUND_SERVICE_TYPE_LOCATION'));
       expect(service, contains('START_NOT_STICKY'));
       expect(service, contains('onTaskRemoved'));
       expect(service, contains('stopSelf'));
@@ -170,6 +181,8 @@ void main() {
       expect(service, contains('acquireWakeLock()'));
       expect(service, contains('releaseWakeLock()'));
       expect(activity, contains('evreadonly/ride_keepalive'));
+      expect(activity, contains('call.argument<Boolean>("withLocation")'));
+      expect(activity, contains('RideKeepAliveService.EXTRA_WITH_LOCATION'));
       expect(activity, contains('POST_NOTIFICATIONS'));
       expect(activity, contains('requestPermissions'));
       expect(activity, contains('startForegroundService'));
@@ -182,7 +195,12 @@ void main() {
       );
       // A denied notification permission still starts the service; Android
       // only hides the ongoing notification.
-      expect(activity, contains('pending.success(startKeepAliveService())'));
+      expect(
+        activity,
+        contains(
+          'pending.success(startKeepAliveService(pendingKeepAliveWithLocation))',
+        ),
+      );
       expect(
         activity,
         isNot(contains('if (granted) startKeepAliveService() else false')),
@@ -201,17 +219,22 @@ void main() {
 
     test('forwards start, isRunning and stop to the Android handler', () async {
       final calls = <String>[];
+      final startArguments = <Object?>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
         calls.add(call.method);
-        if (call.method == 'start') return true;
+        if (call.method == 'start') {
+          startArguments.add(call.arguments);
+          return true;
+        }
         if (call.method == 'isRunning') return true;
         return null;
       });
 
-      expect(await RideKeepAlive.start(), isTrue);
+      expect(await RideKeepAlive.start(withLocation: true), isTrue);
       expect(await RideKeepAlive.isRunning(), isTrue);
       await RideKeepAlive.stop();
       expect(calls, ['start', 'isRunning', 'stop']);
+      expect(startArguments.single, <String, Object>{'withLocation': true});
     });
 
     test('returns false when native keepalive is unavailable', () async {

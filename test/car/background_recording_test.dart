@@ -11,6 +11,7 @@ import 'package:evreadonly/diagnostics/test_log.dart';
 class _ToggleBle extends EvBleController {
   bool wanted = false;
   bool recording = true;
+  bool suspendedForIdle = false;
 
   @override
   bool get bmsWanted => wanted;
@@ -31,6 +32,13 @@ class _ToggleBle extends EvBleController {
 
   void setRecording(bool value) {
     recording = value;
+    notifyListeners();
+  }
+
+  @override
+  void suspendBackgroundRecordingForIdle() {
+    suspendedForIdle = true;
+    wanted = false;
     notifyListeners();
   }
 }
@@ -136,4 +144,48 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+  testWidgets(
+    'background recording auto-stops after five idle minutes and resumes later',
+    (tester) async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'start') return true;
+        if (call.method == 'isRunning') return true;
+        return null;
+      });
+      var now = DateTime(2027, 1, 2, 17, 30);
+      final ble = _ToggleBle();
+      await tester.pumpWidget(CarApp(ble: ble, clock: () => now));
+      await tester.pumpAndSettle();
+
+      ble.setWanted(true);
+      await tester.pumpAndSettle();
+      expect(calls.where((m) => m == 'start'), hasLength(1));
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      now = now.add(const Duration(minutes: 4, seconds: 55));
+      await tester.pump(const Duration(seconds: 5));
+      expect(ble.suspendedForIdle, isFalse);
+
+      now = now.add(const Duration(seconds: 10));
+      await tester.pump(const Duration(seconds: 5));
+      expect(ble.suspendedForIdle, isTrue);
+      expect(TestLog.instance.allText, contains('后台记录自动停止：5 分钟无运动（回前台后继续）'));
+      expect(calls.where((m) => m == 'stop'), hasLength(1));
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(TestLog.instance.allText, contains('后台记录自动停已解除（回前台继续）'));
+
+      ble.setWanted(true);
+      await tester.pumpAndSettle();
+      expect(calls.where((m) => m == 'start'), hasLength(2));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
 }

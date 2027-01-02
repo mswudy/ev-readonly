@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -192,11 +194,22 @@ class CarSettingsPage extends StatelessWidget {
                     icon: Icons.my_location_rounded,
                     title: 'GPS 辅助',
                     subtitle: gps.enabled
-                        ? '${gps.status} · 方向/海拔/速度对照/轮周校准参考 · 仅本机使用'
+                        ? '${gps.status} · ${gps.backgroundGranted ? '锁屏也记录位置' : '锁屏记录需允许“始终”定位'} · 仅本机，不上传'
                         : '方向/海拔/速度对照/轮周校准参考 · 仅本机使用，不上传',
                     value: gps.enabled,
                     onChanged: (value) => gps.setEnabled(value),
                   ),
+                  if (gps.enabled && !gps.backgroundGranted) ...[
+                    Divider(height: 1, color: theme.colorScheme.outlineVariant),
+                    SettingsNavRow(
+                      icon: Icons.location_on_rounded,
+                      title: '允许始终定位（锁屏记录 GPS）',
+                      subtitle: '在系统设置把位置权限改为“始终允许”；位置只保存在本机，不上传',
+                      onTap: () {
+                        unawaited(gps.requestBackgroundPermission());
+                      },
+                    ),
+                  ],
                 ],
               ),
             ),

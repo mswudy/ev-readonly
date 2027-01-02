@@ -1885,6 +1885,19 @@ class _GpsCard extends StatelessWidget {
               height: 1.3,
             ),
           ),
+          if (!gps.backgroundGranted) ...[
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () {
+                  unawaited(gps.requestBackgroundPermission());
+                },
+                icon: const Icon(Icons.location_on_rounded, size: 18),
+                label: const Text('允许始终定位（锁屏记录 GPS）'),
+              ),
+            ),
+          ],
         ],
       );
     }

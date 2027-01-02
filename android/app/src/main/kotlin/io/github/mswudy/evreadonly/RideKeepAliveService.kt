@@ -25,6 +25,7 @@ class RideKeepAliveService : Service() {
     companion object {
         const val CHANNEL_ID = "ride_recording"
         const val NOTIFICATION_ID = 4711
+        const val EXTRA_WITH_LOCATION = "withLocation"
 
         @Volatile
         var isRunning: Boolean = false
@@ -49,14 +50,11 @@ class RideKeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val withLocation = intent?.getBooleanExtra(EXTRA_WITH_LOCATION, false) == true
         try {
-            val notification = buildNotification()
+            val notification = buildNotification(withLocation)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
-                )
+                startForegroundCompat(notification, withLocation)
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
@@ -72,6 +70,29 @@ class RideKeepAliveService : Service() {
             return START_NOT_STICKY
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Keeps BLE connected-device recording even if the location foreground
+     * service type is unavailable (for example the location permission was
+     * revoked). The location type is only requested when the Dart caller says
+     * GPS is enabled and permitted; the backend still verifies the permission.
+     */
+    private fun startForegroundCompat(notification: Notification, withLocation: Boolean) {
+        val connected = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        if (!withLocation) {
+            startForeground(NOTIFICATION_ID, notification, connected)
+            return
+        }
+        try {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                connected or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
+            )
+        } catch (_: Exception) {
+            startForeground(NOTIFICATION_ID, notification, connected)
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -121,7 +142,7 @@ class RideKeepAliveService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(withLocation: Boolean): Notification {
         val launch = Intent(this, MainActivity::class.java)
         val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -137,7 +158,13 @@ class RideKeepAliveService : Service() {
         return builder
             .setSmallIcon(R.drawable.ic_stat_ride)
             .setContentTitle("骑行记录中")
-            .setContentText("正在本机记录里程、时速与电耗")
+            .setContentText(
+                if (withLocation) {
+                    "正在本机记录里程、时速、电耗与位置（不上传）"
+                } else {
+                    "正在本机记录里程、时速与电耗"
+                },
+            )
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

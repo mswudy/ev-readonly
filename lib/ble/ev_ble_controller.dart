@@ -290,6 +290,21 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     }
     _foreground = false;
     _log('lifecycle', 'App 进入后台/锁屏，停止前台采集');
+    _stopForegroundCollection();
+    _notify();
+  }
+
+  /// A background recording has been stationary for five minutes. Tear down
+  /// the active links exactly like foreground-only recording; returning to the
+  /// app will start them again through [_onForeground].
+  void suspendBackgroundRecordingForIdle() {
+    if (_disposed || !_appInBackground || !_foreground) return;
+    _foreground = false;
+    _stopForegroundCollection();
+    _notify();
+  }
+
+  void _stopForegroundCollection() {
     _energyLastAt = null;
     _energyLastVolts = null;
     _energyLastAmps = null;
@@ -315,7 +330,6 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
 
     _bmsPhase = LinkPhase.idle;
     _controllerPhase = LinkPhase.idle;
-    _notify();
   }
 
   void _onForeground() {

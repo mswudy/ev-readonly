@@ -75,6 +75,12 @@ void main() {
     expect(source, contains('App 回到前台，后台记录保持连接'));
   });
 
+  test('background idle auto-stop has a foreground-only teardown path', () {
+    final source = File('lib/ble/ev_ble_controller.dart').readAsStringSync();
+    expect(source, contains('void suspendBackgroundRecordingForIdle()'));
+    expect(source, contains('_stopForegroundCollection()'));
+  });
+
   test('weak-link diagnostics report RSSI and advertisement presence', () {
     final source = File('lib/ble/ev_ble_controller.dart').readAsStringSync();
     // Controller RSSI (initial + periodic) so its link margin can be compared

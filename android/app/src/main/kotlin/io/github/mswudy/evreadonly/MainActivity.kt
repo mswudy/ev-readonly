@@ -24,6 +24,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private var pendingKeepAliveStart: MethodChannel.Result? = null
+    private var pendingKeepAliveWithLocation = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,7 +85,10 @@ class MainActivity : FlutterActivity() {
             "evreadonly/ride_keepalive",
         ).setMethodCallHandler { call, result ->
             when (call.method) {
-                "start" -> handleKeepAliveStart(result)
+                "start" -> handleKeepAliveStart(
+                    result,
+                    call.argument<Boolean>("withLocation") == true,
+                )
                 "stop" -> {
                     stopService(Intent(this, RideKeepAliveService::class.java))
                     result.success(null)
@@ -126,7 +130,7 @@ class MainActivity : FlutterActivity() {
         // when the user declines, the service still runs but Android simply
         // hides its ongoing notification. Background ride recording is more
         // valuable than the notification, so always start it.
-        pending.success(startKeepAliveService())
+        pending.success(startKeepAliveService(pendingKeepAliveWithLocation))
     }
 
     /**
@@ -134,7 +138,10 @@ class MainActivity : FlutterActivity() {
      * notification. We request it before starting the service, but still start
      * the service if the user denies it (the notification is then hidden).
      */
-    private fun handleKeepAliveStart(result: MethodChannel.Result) {
+    private fun handleKeepAliveStart(
+        result: MethodChannel.Result,
+        withLocation: Boolean,
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -144,18 +151,21 @@ class MainActivity : FlutterActivity() {
                 return
             }
             pendingKeepAliveStart = result
+            pendingKeepAliveWithLocation = withLocation
             requestPermissions(
                 arrayOf(Manifest.permission.POST_NOTIFICATIONS),
                 REQUEST_POST_NOTIFICATIONS,
             )
             return
         }
-        result.success(startKeepAliveService())
+        result.success(startKeepAliveService(withLocation))
     }
 
-    private fun startKeepAliveService(): Boolean {
+    private fun startKeepAliveService(withLocation: Boolean): Boolean {
         return try {
-            val intent = Intent(this, RideKeepAliveService::class.java)
+            val intent = Intent(this, RideKeepAliveService::class.java).apply {
+                putExtra(RideKeepAliveService.EXTRA_WITH_LOCATION, withLocation)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(intent)
             } else {

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../diagnostics/test_log.dart';
 import 'gps_telemetry.dart';
+import 'gps_track.dart';
 
 enum GpsState {
   off,
@@ -27,16 +28,22 @@ enum GpsState {
 /// Diagnostics in the test diary deliberately contain only state/accuracy/
 /// speed/altitude — never the raw latitude/longitude.
 class GpsService extends ChangeNotifier {
-  GpsService({bool? initiallyEnabled}) : _enabledOverride = initiallyEnabled;
+  GpsService({bool? initiallyEnabled, GpsTrackStore? trackStore})
+    : _enabledOverride = initiallyEnabled,
+      _trackStore = trackStore ?? GpsTrackStore();
 
   static const String _prefsKey = 'ev_gps_enabled';
   static const Duration _staleAfter = Duration(seconds: 5);
   static const Duration _lostAfter = Duration(seconds: 10);
 
   final bool? _enabledOverride;
+  final GpsTrackStore _trackStore;
   bool _started = false;
   bool _disposed = false;
   bool _enabled = false;
+  bool _permissionGranted = false;
+  bool _backgroundGranted = false;
+  bool _pausedForIdle = false;
   GpsState _state = GpsState.off;
   String _status = 'GPS 未开启';
   StreamSubscription<Position>? _subscription;
@@ -51,6 +58,13 @@ class GpsService extends ChangeNotifier {
   double? _accuracyM;
 
   bool get enabled => _enabled;
+  bool get permissionGranted => _permissionGranted;
+
+  /// True only when Android/iOS granted "always" location access. Without it
+  /// the optional local GPS track can still work in the foreground, but not
+  /// with the screen locked.
+  bool get backgroundGranted => _backgroundGranted;
+  bool get pausedForIdle => _pausedForIdle;
   GpsState get state => _state;
   String get status => _status;
 
@@ -125,10 +139,36 @@ class GpsService extends ChangeNotifier {
       // The current session still respects the in-memory choice.
     }
     if (value) {
+      _pausedForIdle = false;
       await _startListening();
     } else {
+      _pausedForIdle = false;
       await _stopListening();
     }
+  }
+
+  /// Stops the location stream when background recording auto-stops after five
+  /// minutes without motion. The user's GPS preference stays on; returning to
+  /// the foreground resumes the stream.
+  Future<void> suspendForBackgroundIdle() async {
+    if (_disposed || !_enabled || _pausedForIdle) return;
+    _pausedForIdle = true;
+    _stopHealthTimer();
+    await _subscription?.cancel();
+    _subscription = null;
+    _fixAt = null;
+    _speedKmh = null;
+    _headingDeg = null;
+    _altitudeM = null;
+    _accuracyM = null;
+    if (_disposed) return;
+    _setState(GpsState.off, '后台无运动已暂停定位（回前台继续）');
+  }
+
+  Future<void> resumeAfterBackgroundIdle() async {
+    if (_disposed || !_pausedForIdle) return;
+    _pausedForIdle = false;
+    if (_enabled) await _startListening();
   }
 
   /// Re-tries after the user returns from system settings or turns location on.
@@ -150,6 +190,53 @@ class GpsService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Asks for the "allow all the time" location permission needed to keep
+  /// saving local GPS samples while the screen is locked. Android 11+ may
+  /// require the user to flip the switch on the system app-settings page.
+  Future<bool> requestBackgroundPermission() async {
+    if (_disposed) return _backgroundGranted;
+    try {
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.whileInUse) {
+        // geolocator adds ACCESS_BACKGROUND_LOCATION when the manifest
+        // declares it. Some OEMs still leave the choice to app settings.
+        permission = await Geolocator.requestPermission();
+      }
+      _permissionGranted =
+          permission == LocationPermission.always ||
+          permission == LocationPermission.whileInUse;
+      _backgroundGranted = permission == LocationPermission.always;
+      _notify();
+      if (!_backgroundGranted && permission == LocationPermission.whileInUse) {
+        await openAppSettings();
+      }
+    } catch (_) {
+      // Keep the current known state; the status row explains what is missing.
+    }
+    return _backgroundGranted;
+  }
+
+  /// Re-reads the permission after the user returns from system settings.
+  Future<void> refreshPermission() async {
+    if (_disposed) return;
+    try {
+      final permission = await Geolocator.checkPermission();
+      final wasGranted = _permissionGranted;
+      _permissionGranted =
+          permission == LocationPermission.always ||
+          permission == LocationPermission.whileInUse;
+      _backgroundGranted = permission == LocationPermission.always;
+      if (_enabled && _permissionGranted && !wasGranted) {
+        await _startListening();
+        return;
+      }
+      _notify();
+    } catch (_) {}
+  }
+
   Future<void> _startListening() async {
     if (_disposed || !_enabled) return;
     _stopHealthTimer();
@@ -165,6 +252,10 @@ class GpsService extends ChangeNotifier {
         permission = await Geolocator.requestPermission();
       }
       if (_disposed || !_enabled) return;
+      _permissionGranted =
+          permission == LocationPermission.always ||
+          permission == LocationPermission.whileInUse;
+      _backgroundGranted = permission == LocationPermission.always;
       if (permission == LocationPermission.deniedForever) {
         _setState(GpsState.permissionDeniedForever, '定位权限被永久拒绝，请到系统设置开启');
         return;
@@ -224,6 +315,21 @@ class GpsService extends ChangeNotifier {
         ? position.altitude
         : null;
     _fixCount++;
+    if (position.latitude.isFinite && position.longitude.isFinite) {
+      unawaited(
+        _trackStore.append(
+          GpsSample(
+            recordedAt: position.timestamp,
+            latitude: position.latitude,
+            longitude: position.longitude,
+            speedKmh: _speedKmh,
+            headingDeg: _headingDeg,
+            altitudeM: _altitudeM,
+            accuracyM: _accuracyM,
+          ),
+        ),
+      );
+    }
     if (_state != GpsState.active) {
       _setState(GpsState.active, 'GPS 已定位');
     } else {

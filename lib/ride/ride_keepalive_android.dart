@@ -13,14 +13,19 @@ class RideKeepAlive {
     'evreadonly/ride_keepalive',
   );
 
-  /// Requests a connected-device foreground service. On Android 13+ this also
-  /// asks for POST_NOTIFICATIONS first; if the user declines, the service still
+  /// Requests a foreground service. `withLocation` adds Android's `location`
+  /// service type while the optional GPS feature is enabled and permitted, so
+  /// fixes keep arriving with the screen locked. On Android 13+ this also asks
+  /// for POST_NOTIFICATIONS first; if the user declines, the service still
   /// starts and the ongoing notification is simply hidden. Returns false when
   /// Android refuses to start the service (for example from the background) or
   /// when the platform has no handler.
-  static Future<bool> start() async {
+  static Future<bool> start({bool withLocation = false}) async {
     try {
-      return await _channel.invokeMethod<bool>('start') ?? false;
+      return await _channel.invokeMethod<bool>('start', <String, Object>{
+            'withLocation': withLocation,
+          }) ??
+          false;
     } on MissingPluginException {
       return false;
     } on PlatformException {

@@ -7,11 +7,14 @@ import '../ble/ev_ble_controller.dart';
 import '../diagnostics/test_log.dart';
 import '../ride/ride_keepalive_android.dart';
 import 'app_updater.dart';
+import 'background_recording_guard.dart';
 import 'car_dashboard_page.dart';
 import 'car_metrics.dart';
 import 'car_settings_page.dart';
+import 'car_telemetry.dart';
 import 'diagnostic_uploader.dart';
 import 'gps_service.dart';
+import 'ride_motion_detector.dart';
 import 'trip_computer.dart';
 
 /// Root of the offline Android car edition.
@@ -21,9 +24,10 @@ import 'trip_computer.dart';
 /// (landscape); the same state/controllers are kept in an [IndexedStack], so
 /// rotating the device never reconnects BLE.
 class CarHomePage extends StatefulWidget {
-  const CarHomePage({super.key, required this.ble});
+  const CarHomePage({super.key, required this.ble, this.clock});
 
   final EvBleController ble;
+  final DateTime Function()? clock;
 
   @override
   State<CarHomePage> createState() => _CarHomePageState();
@@ -38,11 +42,17 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   late final AppUpdater _appUpdater;
   late final TripComputer _trip;
   late final GpsService _gps;
+  late final DateTime Function() _clock;
+  late final RideMotionDetector _motion;
+  late final BackgroundRecordingGuard _backgroundGuard;
+  Timer? _backgroundCheckTimer;
   int? _promptedUpdateVersion;
   bool _wasBackgrounded = false;
+  bool _backgroundAutoStopped = false;
   bool? _lastLoggedLandscape;
   bool _keepAliveWanted = false;
   bool _keepAliveActive = false;
+  bool _keepAliveWithLocation = false;
   bool _keepAliveSyncing = false;
   bool _keepAliveFailureLogged = false;
 
@@ -54,11 +64,20 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     _wheelCircumferenceMm = ValueNotifier<int>(kCarDefaultWheelCircumferenceMm);
     _trip = TripComputer(ble: ble, wheelCircumferenceMm: _wheelCircumferenceMm);
     _gps = GpsService();
+    _clock = widget.clock ?? DateTime.now;
+    _motion = RideMotionDetector();
+    _backgroundGuard = BackgroundRecordingGuard();
     _diagnosticUploader = DiagnosticUploader();
     _appUpdater = AppUpdater();
     _appUpdater.addListener(_onUpdaterChanged);
     WidgetsBinding.instance.addObserver(this);
     ble.addListener(_syncKeepAliveFromBle);
+    _gps.addListener(_onGpsChanged);
+    _motion.start();
+    _backgroundCheckTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _checkBackgroundAutoStop(),
+    );
     ble.start();
     unawaited(_loadWheelCalibration());
     unawaited(_startTestLog());
@@ -89,6 +108,10 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     ble.removeListener(_syncKeepAliveFromBle);
+    _gps.removeListener(_onGpsChanged);
+    _backgroundCheckTimer?.cancel();
+    _backgroundCheckTimer = null;
+    unawaited(_motion.dispose());
     unawaited(RideKeepAlive.stop());
     _keepAliveActive = false;
     _appUpdater.removeListener(_onUpdaterChanged);
@@ -106,22 +129,72 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _wasBackgrounded = true;
+      if (ble.backgroundRecording && (ble.bmsWanted || ble.controllerWanted)) {
+        _backgroundGuard.onBackground(_clock());
+      }
     } else if (state == AppLifecycleState.resumed && _wasBackgrounded) {
       _wasBackgrounded = false;
+      final wasAutoStopped = _backgroundAutoStopped;
+      _backgroundAutoStopped = false;
+      _backgroundGuard.onForeground();
+      if (wasAutoStopped) {
+        TestLog.instance.add('lifecycle', '后台记录自动停已解除（回前台继续）');
+        unawaited(_gps.resumeAfterBackgroundIdle());
+        _syncKeepAliveFromBle();
+      }
       // Only a real background→foreground transition checks for updates.
       // Transient focus/resume events (for example rotation or a system
       // dialog) must not start network work while BLE links are active.
       unawaited(_appUpdater.checkForUpdate());
       unawaited(_verifyKeepAliveOnResume());
+      unawaited(_gps.refreshPermission());
     } else if (state == AppLifecycleState.resumed) {
+      _backgroundGuard.onForeground();
       unawaited(_verifyKeepAliveOnResume());
+      unawaited(_gps.refreshPermission());
+    }
+  }
+
+  void _checkBackgroundAutoStop() {
+    if (_backgroundAutoStopped || !_wasBackgrounded) return;
+    if (!ble.backgroundRecording || !(ble.bmsWanted || ble.controllerWanted)) {
+      return;
+    }
+    final now = _clock();
+    final telemetry = CarTelemetry.from(
+      ble: ble,
+      wheelCircumferenceMm: _wheelCircumferenceMm.value,
+      now: now,
+    );
+    final controllerMoving =
+        telemetry.controllerLink == CarLinkState.live &&
+        (telemetry.speedKmh ?? 0) > 0.5;
+    final gpsSpeed = _gps.speedKmh;
+    final gpsMoving = gpsSpeed != null && gpsSpeed > 1.0;
+    final moving = controllerMoving || gpsMoving || _motion.moving;
+    if (!_backgroundGuard.observe(now: now, moving: moving)) return;
+    _backgroundAutoStopped = true;
+    ble.suspendBackgroundRecordingForIdle();
+    unawaited(_gps.suspendForBackgroundIdle());
+    TestLog.instance.add('lifecycle', '后台记录自动停止：5 分钟无运动（回前台后继续）');
+    _syncKeepAliveFromBle();
+  }
+
+  void _onGpsChanged() {
+    final withLocation = _gps.enabled && _gps.permissionGranted;
+    if (withLocation == _keepAliveWithLocation) return;
+    _keepAliveWithLocation = withLocation;
+    if (_keepAliveActive && _keepAliveWanted && !_wasBackgrounded) {
+      unawaited(RideKeepAlive.start(withLocation: withLocation));
     }
   }
 
   /// The foreground service is only wanted while a link is actually wanted
   /// (connected or reconnecting) and the user left background recording on.
   bool get _shouldKeepAlive =>
-      ble.backgroundRecording && (ble.bmsWanted || ble.controllerWanted);
+      ble.backgroundRecording &&
+      !_backgroundAutoStopped &&
+      (ble.bmsWanted || ble.controllerWanted);
 
   void _syncKeepAliveFromBle() {
     final wanted = _shouldKeepAlive;
@@ -140,7 +213,9 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
       while (true) {
         final wanted = _keepAliveWanted;
         if (wanted && !_keepAliveActive) {
-          final ok = await RideKeepAlive.start();
+          final withLocation = _gps.enabled && _gps.permissionGranted;
+          _keepAliveWithLocation = withLocation;
+          final ok = await RideKeepAlive.start(withLocation: withLocation);
           if (wanted != _keepAliveWanted) continue;
           _keepAliveActive = ok;
           if (ok) {

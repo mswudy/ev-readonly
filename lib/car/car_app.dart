@@ -7,9 +7,10 @@ import 'car_home_page.dart';
 /// MaterialApp for the offline Android car edition. Kept separate from
 /// `EvReadonlyApp` so the iOS/cloud app and its tests are left untouched.
 class CarApp extends StatelessWidget {
-  const CarApp({super.key, required this.ble});
+  const CarApp({super.key, required this.ble, this.clock});
 
   final EvBleController ble;
+  final DateTime Function()? clock;
 
   @override
   Widget build(BuildContext context) {
@@ -19,7 +20,7 @@ class CarApp extends StatelessWidget {
       theme: buildAppTheme(Brightness.light),
       darkTheme: buildAppTheme(Brightness.dark),
       themeMode: ThemeMode.system,
-      home: CarHomePage(ble: ble),
+      home: CarHomePage(ble: ble, clock: clock),
     );
   }
 }
