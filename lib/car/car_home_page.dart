@@ -72,7 +72,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     super.initState();
     _wheelCircumferenceMm = ValueNotifier<int>(kCarDefaultWheelCircumferenceMm);
     _trip = TripComputer(ble: ble, wheelCircumferenceMm: _wheelCircumferenceMm);
-    _gps = GpsService();
+    _gps = GpsService(useBarometer: true);
     _clock = widget.clock ?? DateTime.now;
     _telemetry = TelemetryRecorder(
       telemetryProvider: () => CarTelemetry.from(

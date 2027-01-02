@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -38,20 +39,24 @@ Position _position({
   required double latitude,
   required double longitude,
   required DateTime timestamp,
+  double altitude = 21,
+  double altitudeAccuracy = 0,
+  bool hasAltitudeAccuracy = false,
 }) {
   return Position(
     latitude: latitude,
     longitude: longitude,
     timestamp: timestamp,
     accuracy: 5,
-    altitude: 21,
-    altitudeAccuracy: 0,
+    altitude: altitude,
+    altitudeAccuracy: altitudeAccuracy,
     heading: 90,
     headingAccuracy: 0,
     speed: 5,
     speedAccuracy: 0,
     hasAccuracy: true,
     hasAltitude: true,
+    hasAltitudeAccuracy: hasAltitudeAccuracy,
     hasHeading: true,
     hasSpeed: true,
   );
@@ -114,6 +119,9 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     GeolocatorPlatform.instance = original;
     await fake.positions.close();
+    // Wait for any queued track append before deleting the temp directory
+    // (Windows refuses to delete a file that is still being written).
+    await store.loadDay(now);
     await directory.delete(recursive: true);
   });
 
@@ -415,4 +423,183 @@ void main() {
     await gps.reloadTodaySamples();
     expect(gps.todaySamples, hasLength(2));
   });
+
+  test(
+    'GPS altitude spikes are smoothed and the smoothed value is saved',
+    () async {
+      await gps.start();
+      await gps.setEnabled(true);
+
+      for (var i = 0; i < 5; i++) {
+        fake.positions.add(
+          _position(
+            latitude: 30.0 + i * 0.0001,
+            longitude: 120.0 + i * 0.0001,
+            timestamp: now.add(Duration(seconds: i)),
+            altitude: 21,
+          ),
+        );
+      }
+      await _waitUntil(
+        () => gps.todaySamples.length == 5,
+        reason: 'five fixes',
+      );
+      expect(gps.altitudeText, '约 21 m');
+
+      // One wild +100 m spike must not reach the display or the saved track.
+      fake.positions.add(
+        _position(
+          latitude: 30.0006,
+          longitude: 120.0006,
+          timestamp: now.add(const Duration(seconds: 6)),
+          altitude: 121,
+        ),
+      );
+      await _waitUntil(() => gps.todaySamples.length == 6, reason: 'spike fix');
+      expect(gps.altitudeText, '约 21 m');
+      expect(gps.todaySamples.last.altitudeM, closeTo(21, 0.01));
+
+      // A sustained new height is followed (the filter is not stuck at 21).
+      for (var i = 0; i < 10; i++) {
+        fake.positions.add(
+          _position(
+            latitude: 30.001 + i * 0.0001,
+            longitude: 120.001 + i * 0.0001,
+            timestamp: now.add(Duration(seconds: 10 + i)),
+            altitude: 80,
+          ),
+        );
+      }
+      await _waitUntil(
+        () => gps.todaySamples.length == 16,
+        reason: 'sustained climb fixes',
+      );
+      expect(gps.altitudeText, isNot('约 21 m'));
+      final climbed = gps.todaySamples.last.altitudeM!;
+      expect(climbed, greaterThan(70));
+      expect(climbed, lessThanOrEqualTo(80));
+    },
+  );
+
+  test('GPS fixes with poor vertical accuracy are ignored', () async {
+    await gps.start();
+    await gps.setEnabled(true);
+    fake.positions.add(
+      _position(latitude: 30.0, longitude: 120.0, timestamp: now, altitude: 21),
+    );
+    await _waitUntil(() => gps.active, reason: 'first fix');
+    expect(gps.altitudeText, '约 21 m');
+
+    // Vertical accuracy 80 m (> 40 m limit): the 121 m reading is discarded.
+    fake.positions.add(
+      _position(
+        latitude: 30.0001,
+        longitude: 120.0001,
+        timestamp: now.add(const Duration(seconds: 1)),
+        altitude: 121,
+        altitudeAccuracy: 80,
+        hasAltitudeAccuracy: true,
+      ),
+    );
+    await _waitUntil(
+      () => gps.todaySamples.length == 2,
+      reason: 'poor vertical fix',
+    );
+    expect(gps.altitudeText, '约 21 m');
+    expect(gps.todaySamples.last.altitudeM, closeTo(21, 0.01));
+  });
+
+  test(
+    'barometer readings drive altitude with GPS as the absolute anchor',
+    () async {
+      final pressure = StreamController<double>.broadcast();
+      final baroGps = GpsService(
+        initiallyEnabled: true,
+        trackStore: store,
+        clock: () => now,
+        useBarometer: true,
+        pressureStream: pressure.stream,
+      );
+      addTearDown(() async {
+        baroGps.dispose();
+        await pressure.close();
+      });
+      await baroGps.start();
+      fake.positions.add(
+        _position(
+          latitude: 30.123456,
+          longitude: 120.654321,
+          timestamp: now,
+          altitude: 21,
+        ),
+      );
+      await _waitUntil(() => baroGps.active, reason: 'barometer gps active');
+      expect(baroGps.altitudeText, '约 21 m');
+      expect(baroGps.barometerActive, isFalse);
+
+      pressure.add(1000);
+      await _waitUntil(
+        () => baroGps.barometerActive,
+        reason: 'barometer anchored',
+      );
+      expect(baroGps.altitudeText, '约 21 m');
+
+      // 1000 -> 995 hPa is about +42 m. Real readings arrive at several Hz, so
+      // change the pressure in 0.1 hPa steps and then hold at 995 hPa.
+      for (var i = 1; i <= 50; i++) {
+        pressure.add(1000 - i * 0.1);
+      }
+      for (var i = 0; i < 20; i++) {
+        pressure.add(995);
+      }
+      await _waitUntil(
+        () => baroGps.altitudeText == '约 63 m',
+        reason: 'pressure drop raises altitude',
+      );
+      expect(baroGps.barometerActive, isTrue);
+
+      // Turning GPS off clears the altitude and the barometer subscription.
+      await baroGps.setEnabled(false);
+      expect(baroGps.barometerActive, isFalse);
+      expect(baroGps.altitudeText, '--');
+      pressure.add(990);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(baroGps.altitudeText, '--');
+    },
+  );
+
+  test(
+    'a phone without a barometer logs once and falls back to filtered GPS',
+    () async {
+      final baroGps = GpsService(
+        initiallyEnabled: true,
+        trackStore: store,
+        clock: () => now,
+        useBarometer: true,
+        pressureStream: Stream<double>.error(
+          PlatformException(code: 'NO_SENSOR', message: 'Sensor not found'),
+        ),
+      );
+      addTearDown(baroGps.dispose);
+      await baroGps.start();
+      fake.positions.add(
+        _position(
+          latitude: 30.123456,
+          longitude: 120.654321,
+          timestamp: now,
+          altitude: 21,
+        ),
+      );
+      await _waitUntil(
+        () => baroGps.active,
+        reason: 'gps active without barometer',
+      );
+      await _waitUntil(
+        () => TestLog.instance.allText.contains('气压计不可用（无气压传感器）'),
+        reason: 'barometer unavailable log',
+      );
+      expect(baroGps.barometerActive, isFalse);
+      expect(baroGps.altitudeText, '约 21 m');
+    },
+  );
 }

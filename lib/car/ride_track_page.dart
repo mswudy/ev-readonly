@@ -29,7 +29,7 @@ class RideTrackPage extends StatelessWidget {
     final maxAlt = segment.maxAltitudeM;
     final altitudeRange = minAlt == null || maxAlt == null
         ? '--'
-        : '${minAlt.round()}–${maxAlt.round()} m';
+        : '约 ${minAlt.round()}–${maxAlt.round()} m';
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: SafeArea(

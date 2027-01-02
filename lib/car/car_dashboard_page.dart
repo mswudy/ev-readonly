@@ -2144,7 +2144,7 @@ class _TrackCard extends StatelessWidget {
     final maxAlt = segment.maxAltitudeM;
     final altitude = minAlt == null || maxAlt == null
         ? '--'
-        : '${minAlt.round()}–${maxAlt.round()} m';
+        : '约 ${minAlt.round()}–${maxAlt.round()} m';
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
       decoration: BoxDecoration(

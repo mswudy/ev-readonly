@@ -3,9 +3,11 @@ import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:sensors_plus/sensors_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../diagnostics/test_log.dart';
+import 'altitude_fusion.dart';
 import 'gps_telemetry.dart';
 import 'gps_track.dart';
 
@@ -33,9 +35,12 @@ class GpsService extends ChangeNotifier {
     bool? initiallyEnabled,
     GpsTrackStore? trackStore,
     DateTime Function()? clock,
+    this.useBarometer = false,
+    this.pressureStream,
   }) : _enabledOverride = initiallyEnabled,
        _trackStore = trackStore ?? GpsTrackStore(),
-       _clock = clock ?? DateTime.now;
+       _clock = clock ?? DateTime.now,
+       _altitude = AltitudeFusion();
 
   static const String _prefsKey = 'ev_gps_enabled';
   static const Duration _staleAfter = Duration(seconds: 5);
@@ -44,6 +49,16 @@ class GpsService extends ChangeNotifier {
   final bool? _enabledOverride;
   final GpsTrackStore _trackStore;
   final DateTime Function() _clock;
+
+  /// Whether to listen for the phone's barometer. Phones without a pressure
+  /// sensor (e.g. nova5z) simply stay on the filtered-GPS altitude path.
+  final bool useBarometer;
+
+  /// Optional pressure source in hPa (tests inject a stream; production uses
+  /// sensors_plus' barometer event stream).
+  final Stream<double>? pressureStream;
+
+  final AltitudeFusion _altitude;
   bool _started = false;
   bool _disposed = false;
   bool _enabled = false;
@@ -53,6 +68,9 @@ class GpsService extends ChangeNotifier {
   GpsState _state = GpsState.off;
   String _status = 'GPS 未开启';
   StreamSubscription<Position>? _subscription;
+  StreamSubscription<double>? _pressureSubscription;
+  bool _barometerActive = false;
+  bool _barometerUnavailableLogged = false;
   Timer? _healthTimer;
   DateTime? _fixAt;
   DateTime? _lastFixLogAt;
@@ -91,11 +109,16 @@ class GpsService extends ChangeNotifier {
   double? get altitudeM => active ? _altitudeM : null;
   double? get accuracyM => active ? _accuracyM : null;
 
+  /// True when a barometer is feeding readings and is currently anchoring the
+  /// altitude (GPS remains the absolute reference). False on phones without a
+  /// pressure sensor (e.g. nova5z): altitude is then smoothed GPS only.
+  bool get barometerActive => _barometerActive;
+
   String get headingText => gpsHeadingText(headingDeg);
   String get speedText =>
       speedKmh == null ? '--' : '${speedKmh!.toStringAsFixed(1)} km/h';
   String get altitudeText =>
-      altitudeM == null ? '--' : '${altitudeM!.round()} m';
+      altitudeM == null ? '--' : '约 ${altitudeM!.round()} m';
   String get accuracyText =>
       accuracyM == null ? '--' : '±${accuracyM!.toStringAsFixed(0)} m';
 
@@ -181,6 +204,10 @@ class GpsService extends ChangeNotifier {
     _stopHealthTimer();
     await _subscription?.cancel();
     _subscription = null;
+    await _pressureSubscription?.cancel();
+    _pressureSubscription = null;
+    _altitude.reset();
+    _barometerActive = false;
     _fixAt = null;
     _speedKmh = null;
     _headingDeg = null;
@@ -315,6 +342,7 @@ class GpsService extends ChangeNotifier {
             },
             cancelOnError: false,
           );
+      _startBarometer();
       _startHealthTimer();
       _log('开始监听定位（权限=${permission.name}，仅本机使用，不上传坐标）');
     } catch (error) {
@@ -341,9 +369,28 @@ class GpsService extends ChangeNotifier {
             position.heading <= 360
         ? position.heading
         : null;
-    _altitudeM = position.hasAltitude && position.altitude.isFinite
+    final rawAltitude = position.hasAltitude && position.altitude.isFinite
         ? position.altitude
         : null;
+    final verticalAccuracy =
+        position.hasAltitudeAccuracy &&
+            position.altitudeAccuracy.isFinite &&
+            position.altitudeAccuracy > 0
+        ? position.altitudeAccuracy
+        : null;
+    if (rawAltitude != null) {
+      // Median + EMA smoothing rejects GPS altitude spikes; when a barometer
+      // is present the same filter fuses pressure-driven relative altitude
+      // with this GPS absolute reference.
+      _altitudeM = _altitude.addGps(
+        rawAltitude,
+        verticalAccuracyM: verticalAccuracy,
+        at: _clock(),
+      );
+    } else {
+      _altitudeM = _altitude.value ?? _altitudeM;
+    }
+    _barometerActive = _altitude.barometerActive;
     _fixCount++;
     if (position.latitude.isFinite && position.longitude.isFinite) {
       final sample = GpsSample(
@@ -516,6 +563,10 @@ class GpsService extends ChangeNotifier {
     _stopHealthTimer();
     await _subscription?.cancel();
     _subscription = null;
+    await _pressureSubscription?.cancel();
+    _pressureSubscription = null;
+    _altitude.reset();
+    _barometerActive = false;
     _fixAt = null;
     _speedKmh = null;
     _headingDeg = null;
@@ -540,6 +591,57 @@ class GpsService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Subscribes to the phone's barometer when [useBarometer] is enabled.
+  /// Phones without a pressure sensor report NO_SENSOR; that is expected and
+  /// simply leaves altitude on the filtered-GPS path.
+  void _startBarometer() {
+    if (!useBarometer || _pressureSubscription != null) return;
+    try {
+      final source =
+          pressureStream ??
+          barometerEventStream(samplingPeriod: SensorInterval.normalInterval)
+              .map((event) => event.pressure);
+      _pressureSubscription = source.listen(
+        _onPressure,
+        onError: (Object error) {
+          _barometerActive = false;
+          _pressureSubscription = null;
+          if (!_barometerUnavailableLogged) {
+            _barometerUnavailableLogged = true;
+            _log('气压计不可用（${_barometerErrorText(error)}），海拔使用 GPS 滤波');
+          }
+        },
+        cancelOnError: true,
+      );
+    } catch (error) {
+      _barometerActive = false;
+      if (!_barometerUnavailableLogged) {
+        _barometerUnavailableLogged = true;
+        _log('气压计不可用（${_barometerErrorText(error)}），海拔使用 GPS 滤波');
+      }
+    }
+  }
+
+  void _onPressure(double pressureHpa) {
+    if (_disposed || !_enabled) return;
+    final next = _altitude.addPressure(pressureHpa, at: _clock());
+    if (next != null) {
+      _altitudeM = next;
+    }
+    _barometerActive = _altitude.barometerActive;
+  }
+
+  static String _barometerErrorText(Object error) {
+    final text = error.toString();
+    if (text.contains('NO_SENSOR') || text.contains('Sensor not found')) {
+      return '无气压传感器';
+    }
+    if (text.contains('MissingPluginException')) {
+      return '当前环境不支持';
+    }
+    return error.runtimeType.toString();
+  }
+
   void _notify() {
     if (!_disposed) notifyListeners();
   }
@@ -552,6 +654,10 @@ class GpsService extends ChangeNotifier {
     _stopHealthTimer();
     unawaited(_subscription?.cancel());
     _subscription = null;
+    unawaited(_pressureSubscription?.cancel());
+    _pressureSubscription = null;
+    _altitude.reset();
+    _barometerActive = false;
     super.dispose();
   }
 }

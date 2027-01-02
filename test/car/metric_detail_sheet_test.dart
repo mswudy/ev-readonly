@@ -183,16 +183,10 @@ void main() {
     expect(find.text('离线'), findsNWidgets(2));
     expect(find.text('--'), findsWidgets);
     expect(find.text('未开启 / 无数据'), findsOneWidget);
-    expect(
-      find.textContaining('数据不足：BMS、控制器 当前未实时'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('数据不足：BMS、控制器 当前未实时'), findsOneWidget);
     expect(find.textContaining('数据不足：电池保护板离线'), findsOneWidget);
     expect(find.textContaining('数据不足：控制器离线'), findsOneWidget);
-    expect(
-      find.textContaining('数据不足：GPS 未开启或没有可用数据'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('数据不足：GPS 未开启或没有可用数据'), findsOneWidget);
 
     // Nothing is invented when there is no reading.
     expect(find.text('63%'), findsNothing);
@@ -258,14 +252,8 @@ void main() {
     expect(find.text('25 字节'), findsOneWidget);
     expect(find.text('500 rpm'), findsOneWidget);
     expect(find.text('--'), findsWidgets);
-    expect(
-      find.textContaining('数据不足：部分电池字段当前无读数'),
-      findsOneWidget,
-    );
-    expect(
-      find.textContaining('数据不足：部分控制器字段当前无读数'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('数据不足：部分电池字段当前无读数'), findsOneWidget);
+    expect(find.textContaining('数据不足：部分控制器字段当前无读数'), findsOneWidget);
 
     // Missing registers are never replaced with fabricated values.
     expect(find.text('63%'), findsNothing);
@@ -336,7 +324,9 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('GPS 状态'), findsOneWidget);
       expect(find.text('GPS 已定位'), findsOneWidget);
-      expect(find.text('21 m'), findsOneWidget);
+      expect(find.text('约 21 m'), findsOneWidget);
+      expect(find.text('海拔来源'), findsOneWidget);
+      expect(find.text('GPS 滤波'), findsOneWidget);
       expect(find.text('东北 63°'), findsOneWidget);
       expect(find.text('18.0 km/h'), findsOneWidget);
       expect(find.text('±5 m'), findsOneWidget);

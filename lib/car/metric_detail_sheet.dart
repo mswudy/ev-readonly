@@ -250,6 +250,10 @@ class MetricDetailSheet extends StatelessWidget {
         final rows = <_MetricData>[
           _MetricData('GPS 状态', service.enabled ? service.status : 'GPS 未开启'),
           _MetricData('海拔', service.altitudeText),
+          _MetricData(
+            '海拔来源',
+            service.barometerActive ? '气压计（GPS 校准）' : 'GPS 滤波',
+          ),
           _MetricData('方向', service.headingText),
           _MetricData('GPS 速度', service.speedText),
           _MetricData('定位精度', service.accuracyText),
