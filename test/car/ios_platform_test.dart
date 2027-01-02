@@ -96,7 +96,10 @@ void main() {
   });
 
   group('DiagnosticUploader device label', () {
-    test('iOS uploads are tagged ios-car', () async {
+    test('iOS uploads are tagged with the per-phone device code', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'ev_diag_device_code': '1a2b3c4d',
+      });
       TestLog.instance.add('ble', 'ios line');
       final captured = <http.Request>[];
       final client = MockClient((request) async {
@@ -115,10 +118,11 @@ void main() {
       );
       addTearDown(uploader.dispose);
 
-      expect(uploader.device, 'ios-car');
+      await uploader.start();
+      expect(uploader.device, 'ios-car-1a2b3c4d');
       expect(await uploader.uploadNow(force: true), isTrue);
       final body = jsonDecode(captured.single.body) as Map<String, dynamic>;
-      expect(body['device'], 'ios-car');
+      expect(body['device'], 'ios-car-1a2b3c4d');
     });
 
     test('Android and host builds keep the android-car tag', () async {
@@ -128,10 +132,14 @@ void main() {
         isIOS: false,
       );
       addTearDown(uploader.dispose);
+      await uploader.start();
       expect(uploader.device, 'android-car');
       expect(DiagnosticUploader().device, 'android-car');
       expect(DiagnosticUploader(isIOS: false).device, 'android-car');
-      expect(DiagnosticUploader(isIOS: true).device, 'ios-car');
+      final ios = DiagnosticUploader(isIOS: true);
+      addTearDown(ios.dispose);
+      // Before start (widget tests / no storage) the shared fallback is used.
+      expect(ios.device, 'ios-car');
     });
   });
 

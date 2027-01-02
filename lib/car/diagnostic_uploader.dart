@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -22,6 +23,7 @@ const String kDiagnosticUploadToken = String.fromEnvironment(
 );
 const String kDiagnosticUploadDevice = 'android-car';
 const String kDiagnosticUploadEnabledKey = 'ev_diag_upload_enabled';
+const String kDiagnosticDeviceCodeKey = 'ev_diag_device_code';
 
 /// Device tag sent with each upload. Explicit [device] wins; otherwise the
 /// running platform decides (`ios-car` on iOS, `android-car` everywhere else,
@@ -50,14 +52,18 @@ class DiagnosticUploader extends ChangeNotifier {
     this.initialDelay = const Duration(seconds: 4),
   }) : endpoint = (endpoint ?? kDiagnosticUploadEndpoint).trim(),
        token = (token ?? kDiagnosticUploadToken).trim(),
-       device = diagnosticUploadDevice(device: device, isIOS: isIOS),
+       _isIOSOverride = isIOS,
+       _explicitDevice = device != null && device.trim().isNotEmpty,
+       _device = diagnosticUploadDevice(device: device, isIOS: isIOS),
        assert(interval > Duration.zero) {
     _status = configured ? '待上传' : '未配置上传地址或令牌';
   }
 
   final String endpoint;
   final String token;
-  final String device;
+  final bool? _isIOSOverride;
+  final bool _explicitDevice;
+  String _device;
   final Duration interval;
   final Duration initialDelay;
   final http.Client? client;
@@ -74,6 +80,11 @@ class DiagnosticUploader extends ChangeNotifier {
   String _appVersion = '';
 
   bool get configured => endpoint.isNotEmpty && token.isNotEmpty;
+  bool get _isIOS => carIsIOS(_isIOSOverride);
+
+  /// Upload tag. iOS uses `ios-car-<8 random hex>` so several phones stay
+  /// separate on the N1 (see [start]); Android keeps the shared tag.
+  String get device => _device;
   bool get enabled => configured && _enabled;
   bool get uploading => _uploading;
   String get status => _status;
@@ -92,6 +103,10 @@ class DiagnosticUploader extends ChangeNotifier {
     } catch (_) {
       // Keep the default (on) when preferences are unavailable.
     }
+    if (_isIOS && !_explicitDevice) {
+      await _loadOrCreateDeviceCode();
+      if (_disposed) return;
+    }
     try {
       final info = await PackageInfo.fromPlatform();
       _appVersion = '${info.version}+${info.buildNumber}';
@@ -107,6 +122,27 @@ class DiagnosticUploader extends ChangeNotifier {
     _status = _enabled ? '等待上传' : '自动上传已关闭';
     _notify();
     if (_enabled) _scheduleTimers();
+  }
+
+  /// Gives every iOS install its own random upload tag. The code is stored in
+  /// preferences (survives app updates, regenerated only when app data is
+  /// cleared); it is not a hardware serial number or any account identifier.
+  Future<void> _loadOrCreateDeviceCode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      var code = prefs.getString(kDiagnosticDeviceCodeKey);
+      if (code == null || !RegExp(r'^[0-9a-f]{8}$').hasMatch(code)) {
+        final rng = Random.secure();
+        code = List<String>.generate(
+          8,
+          (_) => rng.nextInt(16).toRadixString(16),
+        ).join();
+        await prefs.setString(kDiagnosticDeviceCodeKey, code);
+      }
+      _device = 'ios-car-$code';
+    } catch (_) {
+      // Without storage the upload falls back to the shared 'ios-car' tag.
+    }
   }
 
   void _scheduleTimers() {
@@ -173,7 +209,7 @@ class DiagnosticUploader extends ChangeNotifier {
     try {
       final httpClient = client ?? (_runtimeClient ??= http.Client());
       final payload = <String, Object>{
-        'device': device,
+        'device': _device,
         'appVersion': _appVersion,
         'capturedAt': DateTime.now().toUtc().toIso8601String(),
         'log': text,

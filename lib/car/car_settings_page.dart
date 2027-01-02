@@ -127,6 +127,13 @@ class CarSettingsPage extends StatelessWidget {
         ?.showSnackBar(const SnackBar(content: Text('下载链接已复制')));
   }
 
+  Future<void> _copyDeviceCode(BuildContext context) async {
+    await Clipboard.setData(ClipboardData(text: diagnosticUploader.device));
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(const SnackBar(content: Text('设备码已复制')));
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -266,9 +273,26 @@ class CarSettingsPage extends StatelessWidget {
                     subtitle: diagnosticUploader.status,
                     onTap: () => diagnosticUploader.uploadNow(force: true),
                   ),
+                  if (isIOS) ...[
+                    Divider(height: 1, color: theme.colorScheme.outlineVariant),
+                    SettingsNavRow(
+                      icon: Icons.qr_code_2_rounded,
+                      title: '本机设备码',
+                      subtitle: diagnosticUploader.device,
+                      onTap: () => _copyDeviceCode(context),
+                    ),
+                  ],
                 ],
               ),
             ),
+            if (isIOS)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, AppSpace.xs, 4, 0),
+                child: Text(
+                  '设备码由本机随机生成（不是硬件序列号），用于在 N1 上区分每台手机；清除 App 数据或重装后会生成新的设备码。',
+                  style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
+                ),
+              ),
             if (!isIOS) ...[
               const SectionHeader(title: '应用更新'),
               AppCard(
