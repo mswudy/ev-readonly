@@ -6,6 +6,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:evreadonly/ble/ev_ble_controller.dart';
@@ -240,6 +241,13 @@ void main() {
     });
 
     testWidgets('iOS about page names the Keychain', (tester) async {
+      PackageInfo.setMockInitialValues(
+        appName: 'EV Readonly',
+        packageName: 'io.github.mswudy.evreadonly',
+        version: '0.9.1',
+        buildNumber: '36',
+        buildSignature: '',
+      );
       await _phone(tester, const Size(393, 851));
       await tester.pumpWidget(
         const MaterialApp(home: CarAboutPage(isIOS: true)),
@@ -247,6 +255,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('本机钥匙串'), findsOneWidget);
       expect(find.textContaining('本机安全存储'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('版本'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('EV Readonly 0.9.1+36'), findsOneWidget);
     });
 
     testWidgets('Android default still drives the platform bridges', (

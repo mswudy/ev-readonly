@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ble/ev_ble_controller.dart';
@@ -613,6 +614,26 @@ class CarAboutPage extends StatelessWidget {
                 style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
               ),
             ),
+            // iOS has no in-app APK updater, so the build version shown in the
+            // Android update row is kept here instead.
+            if (isIOS) ...[
+              const SectionHeader(title: '版本'),
+              AppCard(
+                child: FutureBuilder<PackageInfo>(
+                  future: PackageInfo.fromPlatform(),
+                  builder: (context, snapshot) {
+                    final info = snapshot.data;
+                    final label = info != null
+                        ? 'EV Readonly ${info.version}+${info.buildNumber}'
+                        : (snapshot.hasError ? '版本信息不可用' : '正在读取版本…');
+                    return Text(
+                      label,
+                      style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
+                    );
+                  },
+                ),
+              ),
+            ],
           ],
         ),
       ),
