@@ -70,7 +70,7 @@ void main() {
     });
 
     final ble = _ToggleBle();
-    await tester.pumpWidget(CarApp(ble: ble));
+    await tester.pumpWidget(CarApp(ble: ble, autoFullscreenOnLandscape: false));
     await tester.pumpAndSettle();
     expect(calls, isNot(contains('start')));
     expect(TestLog.instance.allText, isNot(contains('后台记录服务')));
@@ -118,7 +118,7 @@ void main() {
     });
 
     final ble = _ToggleBle();
-    await tester.pumpWidget(CarApp(ble: ble));
+    await tester.pumpWidget(CarApp(ble: ble, autoFullscreenOnLandscape: false));
     await tester.pumpAndSettle();
 
     ble.setWanted(true);
@@ -157,7 +157,9 @@ void main() {
       });
       var now = DateTime(2027, 1, 2, 17, 30);
       final ble = _ToggleBle();
-      await tester.pumpWidget(CarApp(ble: ble, clock: () => now));
+      await tester.pumpWidget(
+        CarApp(ble: ble, clock: () => now, autoFullscreenOnLandscape: false),
+      );
       await tester.pumpAndSettle();
 
       ble.setWanted(true);

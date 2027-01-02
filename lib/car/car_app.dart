@@ -11,10 +11,20 @@ import 'high_contrast.dart';
 /// MaterialApp for the offline Android car edition. Kept separate from
 /// `EvReadonlyApp` so the iOS/cloud app and its tests are left untouched.
 class CarApp extends StatefulWidget {
-  const CarApp({super.key, required this.ble, this.clock});
+  const CarApp({
+    super.key,
+    required this.ble,
+    this.clock,
+    this.autoFullscreenOnLandscape = true,
+  });
 
   final EvBleController ble;
   final DateTime Function()? clock;
+
+  /// Rotate to landscape on the riding dashboard -> automatically open the
+  /// immersive fullscreen cockpit. On by default for the real app; tests that
+  /// only exercise the tabbed landscape layout can turn it off.
+  final bool autoFullscreenOnLandscape;
 
   @override
   State<CarApp> createState() => _CarAppState();
@@ -54,6 +64,7 @@ class _CarAppState extends State<CarApp> {
           ble: widget.ble,
           clock: widget.clock,
           themeController: _themeController,
+          autoFullscreenOnLandscape: widget.autoFullscreenOnLandscape,
         ),
       ),
     );

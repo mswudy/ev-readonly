@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ble/ev_ble_controller.dart';
+import '../diagnostics/test_log.dart';
 import '../ui/app_theme.dart';
 import 'app_updater.dart';
 import 'fullscreen_dashboard.dart';
@@ -40,6 +41,8 @@ class CarDashboardPage extends StatefulWidget {
     required this.telemetryRecorder,
     this.appUpdater,
     this.onOpenSettings,
+    this.autoFullscreenOnLandscape = false,
+    this.isActive = true,
   });
 
   final EvBleController ble;
@@ -49,6 +52,16 @@ class CarDashboardPage extends StatefulWidget {
   final TelemetryRecorder telemetryRecorder;
   final AppUpdater? appUpdater;
   final VoidCallback? onOpenSettings;
+
+  /// Whether rotating the device to landscape while this (riding) tab is
+  /// active automatically opens the immersive fullscreen cockpit. Enabled by
+  /// CarApp in production; kept off by default for focused widget tests.
+  final bool autoFullscreenOnLandscape;
+
+  /// Whether the riding tab is the currently selected tab. The settings tab is
+  /// kept alive in an IndexedStack, so the dashboard must not open the
+  /// fullscreen cockpit while it is hidden.
+  final bool isActive;
 
   @override
   State<CarDashboardPage> createState() => _CarDashboardPageState();
@@ -60,6 +73,8 @@ class _CarDashboardPageState extends State<CarDashboardPage> {
 
   final PageController _controller = PageController();
   int _page = 0;
+  bool _autoFullscreenShown = false;
+  bool _fullscreenRouteOpen = false;
 
   @override
   void initState() {
@@ -113,19 +128,60 @@ class _CarDashboardPageState extends State<CarDashboardPage> {
     }
   }
 
-  void _openFullscreen() {
+  void _openFullscreen({bool auto = false}) {
+    if (!mounted || _fullscreenRouteOpen) return;
+    if (auto) {
+      try {
+        TestLog.instance.add('ui', '横屏自动进入全屏仪表');
+      } catch (_) {}
+    }
+    _fullscreenRouteOpen = true;
     unawaited(
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => FullscreenDashboardPage(
-            ble: widget.ble,
-            gps: widget.gps,
-            trip: widget.trip,
-            wheelCircumferenceMm: widget.wheelCircumferenceMm,
-          ),
-        ),
-      ),
+      Navigator.of(context)
+          .push(
+            MaterialPageRoute<void>(
+              builder: (_) => FullscreenDashboardPage(
+                ble: widget.ble,
+                gps: widget.gps,
+                trip: widget.trip,
+                wheelCircumferenceMm: widget.wheelCircumferenceMm,
+                lockOrientation: !auto,
+                autoExitOnPortrait: auto,
+              ),
+            ),
+          )
+          .whenComplete(() => _fullscreenRouteOpen = false),
     );
+  }
+
+  /// Automatically opens the immersive cockpit once per landscape session.
+  /// Backing out with the close button / system back keeps the normal
+  /// split dashboard usable in landscape (the flag stays set until the device
+  /// returns to portrait). Rotating to portrait resets it, so the next
+  /// rotation to landscape opens the cockpit again.
+  void _syncAutoFullscreen(bool landscape) {
+    if (!landscape) {
+      _autoFullscreenShown = false;
+      return;
+    }
+    if (!widget.autoFullscreenOnLandscape ||
+        !widget.isActive ||
+        _autoFullscreenShown ||
+        _fullscreenRouteOpen) {
+      return;
+    }
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+    _autoFullscreenShown = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _fullscreenRouteOpen) return;
+      if (!widget.isActive) {
+        // Switched to the settings tab before the frame ran.
+        _autoFullscreenShown = false;
+        return;
+      }
+      _openFullscreen(auto: true);
+    });
   }
 
   @override
@@ -156,6 +212,7 @@ class _CarDashboardPageState extends State<CarDashboardPage> {
         return LayoutBuilder(
           builder: (context, constraints) {
             final landscape = constraints.maxWidth > constraints.maxHeight;
+            _syncAutoFullscreen(landscape);
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [

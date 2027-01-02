@@ -1,4 +1,4 @@
-﻿import 'package:flutter/services.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -65,6 +65,8 @@ class _Harness {
   FullscreenDashboardPage page({
     VoidCallback? onClose,
     bool lockSystemUi = false,
+    bool lockOrientation = true,
+    bool autoExitOnPortrait = false,
   }) {
     return FullscreenDashboardPage(
       ble: ble,
@@ -73,6 +75,8 @@ class _Harness {
       wheelCircumferenceMm: wheel,
       onClose: onClose,
       lockSystemUi: lockSystemUi,
+      lockOrientation: lockOrientation,
+      autoExitOnPortrait: autoExitOnPortrait,
     );
   }
 
@@ -98,11 +102,18 @@ Future<void> _pumpPage(
   Size size = const Size(851, 393),
   VoidCallback? onClose,
   bool lockSystemUi = false,
+  bool lockOrientation = true,
+  bool autoExitOnPortrait = false,
 }) async {
   _setSize(tester, size);
   await tester.pumpWidget(
     MaterialApp(
-      home: harness.page(onClose: onClose, lockSystemUi: lockSystemUi),
+      home: harness.page(
+        onClose: onClose,
+        lockSystemUi: lockSystemUi,
+        lockOrientation: lockOrientation,
+        autoExitOnPortrait: autoExitOnPortrait,
+      ),
     ),
   );
   await tester.pump();
@@ -651,5 +662,91 @@ void main() {
         isEmpty,
       );
     });
+
+    testWidgets(
+      'auto mode skips the orientation lock but still goes immersive and '
+      'restores on dispose',
+      (tester) async {
+        final calls = _recordSystemCalls();
+        final harness = _Harness(
+          bms: sampleBms(updatedAt: DateTime.now()),
+          controller: sampleController(updatedAt: DateTime.now()),
+        );
+        await _pumpPage(
+          tester,
+          harness,
+          size: const Size(851, 393),
+          lockSystemUi: true,
+          lockOrientation: false,
+          autoExitOnPortrait: true,
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        // The device keeps its own orientation so it can rotate back.
+        expect(
+          _argumentsOf(calls, 'SystemChrome.setPreferredOrientations'),
+          isEmpty,
+        );
+        expect(
+          _argumentsOf(calls, 'SystemChrome.setEnabledSystemUIMode'),
+          contains('SystemUiMode.immersiveSticky'),
+        );
+
+        await _teardown(tester, harness);
+        final restoredModes = _argumentsOf(
+          calls,
+          'SystemChrome.setEnabledSystemUIMode',
+        );
+        expect(restoredModes.last, 'SystemUiMode.edgeToEdge');
+      },
+    );
+
+    testWidgets(
+      'autoExitOnPortrait pops itself when the device rotates to portrait',
+      (tester) async {
+        _setSize(tester, const Size(851, 393));
+        final harness = _Harness(
+          bms: sampleBms(updatedAt: DateTime.now()),
+          controller: sampleController(updatedAt: DateTime.now()),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: Center(
+                  child: TextButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => harness.page(
+                          lockSystemUi: false,
+                          lockOrientation: false,
+                          autoExitOnPortrait: true,
+                        ),
+                      ),
+                    ),
+                    child: const Text('打开全屏'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('打开全屏'));
+        await tester.pumpAndSettle();
+        expect(find.text('全屏仪表'), findsOneWidget);
+
+        // Rotate back to portrait: the page pops itself.
+        tester.view.physicalSize = const Size(393, 851);
+        await tester.pumpAndSettle();
+        expect(find.text('全屏仪表'), findsNothing);
+        expect(find.text('打开全屏'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        await _teardown(tester, harness);
+      },
+    );
   });
 }

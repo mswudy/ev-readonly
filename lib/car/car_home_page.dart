@@ -31,11 +31,16 @@ class CarHomePage extends StatefulWidget {
     required this.ble,
     this.clock,
     this.themeController,
+    this.autoFullscreenOnLandscape = false,
   });
 
   final EvBleController ble;
   final DateTime Function()? clock;
   final CarThemeController? themeController;
+
+  /// Passed to the dashboard: landscape rotation opens the immersive cockpit
+  /// automatically. CarApp enables it for production.
+  final bool autoFullscreenOnLandscape;
 
   @override
   State<CarHomePage> createState() => _CarHomePageState();
@@ -331,6 +336,8 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
               telemetryRecorder: _telemetry,
               appUpdater: _appUpdater,
               onOpenSettings: () => _selectTab(1),
+              autoFullscreenOnLandscape: widget.autoFullscreenOnLandscape,
+              isActive: _index == 0,
             ),
             CarSettingsPage(
               ble: ble,

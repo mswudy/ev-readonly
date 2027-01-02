@@ -327,45 +327,85 @@ void main() {
       await _disposeApp(tester);
     });
 
-    testWidgets('landscape has a split dashboard and rail navigation', (
-      tester,
-    ) async {
-      await _phone(tester, const Size(851, 393));
-      await tester.pumpWidget(
-        CarApp(
-          ble: _FakeBle(
-            bms: _bms(),
-            controller: _controller(),
-            bmsPhase: LinkPhase.active,
-            controllerPhase: LinkPhase.active,
-            bmsName: 'YY-TEST',
-            controllerName: 'LBMC-TEST',
+    testWidgets(
+      'landscape auto-opens fullscreen; closing returns to the split dashboard',
+      (tester) async {
+        await _phone(tester, const Size(851, 393));
+        await tester.pumpWidget(
+          CarApp(
+            ble: _FakeBle(
+              bms: _bms(),
+              controller: _controller(),
+              bmsPhase: LinkPhase.active,
+              controllerPhase: LinkPhase.active,
+              bmsName: 'YY-TEST',
+              controllerName: 'LBMC-TEST',
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      expect(tester.takeException(), isNull);
-      for (final label in <String>['总览', '电池', '电机', '行程']) {
-        expect(find.text(label), findsOneWidget);
-      }
-      expect(find.text('预计续航'), findsOneWidget);
-      expect(find.text('实时功率'), findsOneWidget);
-      expect(find.text('77 km'), findsOneWidget);
-      expect(find.text('785 W'), findsOneWidget);
-      expect(find.textContaining('车速 84 km/h'), findsOneWidget);
-      expect(find.text('电池总压'), findsOneWidget);
-      expect(find.text('控制器温度'), findsOneWidget);
-      expect(find.text('保护板实时'), findsOneWidget);
-      expect(find.text('控制器实时'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        // Rotating to landscape opens the immersive cockpit automatically.
+        expect(find.text('全屏仪表'), findsOneWidget);
+        expect(find.text('预计续航'), findsOneWidget);
+        expect(find.text('77 km'), findsOneWidget);
 
-      await tester.tap(find.text('设置'));
-      await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
-      expect(find.text('蓝牙设备'), findsOneWidget);
-      expect(find.text('车速校准'), findsOneWidget);
-      await _disposeApp(tester);
-    });
+        // Closing it leaves the normal split dashboard usable in landscape.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('fullscreen-close')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('全屏仪表'), findsNothing);
+
+        for (final label in <String>['总览', '电池', '电机', '行程']) {
+          expect(find.text(label), findsOneWidget);
+        }
+        expect(find.text('预计续航'), findsOneWidget);
+        expect(find.text('实时功率'), findsOneWidget);
+        expect(find.text('77 km'), findsOneWidget);
+        expect(find.text('785 W'), findsOneWidget);
+        expect(find.textContaining('车速 84 km/h'), findsOneWidget);
+        expect(find.text('电池总压'), findsOneWidget);
+        expect(find.text('控制器温度'), findsOneWidget);
+        expect(find.text('保护板实时'), findsOneWidget);
+        expect(find.text('控制器实时'), findsOneWidget);
+
+        await tester.tap(find.text('设置'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('蓝牙设备'), findsOneWidget);
+        expect(find.text('车速校准'), findsOneWidget);
+        await _disposeApp(tester);
+      },
+    );
+
+    testWidgets(
+      'rotating to landscape opens fullscreen automatically and portrait exits it',
+      (tester) async {
+        await _phone(tester, const Size(393, 851));
+        await tester.pumpWidget(CarApp(ble: _FakeBle()));
+        await tester.pumpAndSettle();
+        expect(find.text('全屏仪表'), findsNothing);
+        expect(find.text('总览'), findsOneWidget);
+
+        // Rotate the phone to landscape while on the riding dashboard.
+        tester.view.physicalSize = const Size(851, 393);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('全屏仪表'), findsOneWidget);
+
+        // Rotate back to portrait: the automatic fullscreen exits by itself.
+        tester.view.physicalSize = const Size(393, 851);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('全屏仪表'), findsNothing);
+        expect(find.text('总览'), findsOneWidget);
+
+        await _disposeApp(tester);
+      },
+    );
 
     testWidgets('battery, motor and trip pages show their local data', (
       tester,

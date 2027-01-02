@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../ble/ev_ble_controller.dart';
+import '../diagnostics/test_log.dart';
 import 'car_telemetry.dart';
 import 'gps_service.dart';
 import 'high_contrast.dart';
@@ -94,6 +95,11 @@ BoxDecoration _panelDecoration({double radius = 20, Color? borderColor}) {
 /// Closing: tapping the top-left close button calls [onClose] when provided,
 /// otherwise it pops the current route (`Navigator.maybePop`); the system back
 /// gesture also pops the route and then triggers the dispose restore.
+///
+/// Auto mode (rotating the phone to landscape with auto-rotate on): the car
+/// dashboard pushes this page with `lockOrientation: false` and
+/// `autoExitOnPortrait: true`. The device keeps its own orientation so rotating
+/// back to portrait pops the page automatically; the page is still immersive.
 class FullscreenDashboardPage extends StatefulWidget {
   const FullscreenDashboardPage({
     super.key,
@@ -103,6 +109,8 @@ class FullscreenDashboardPage extends StatefulWidget {
     required this.wheelCircumferenceMm,
     this.onClose,
     this.lockSystemUi = true,
+    this.lockOrientation = true,
+    this.autoExitOnPortrait = false,
   });
 
   final EvBleController ble;
@@ -117,12 +125,24 @@ class FullscreenDashboardPage extends StatefulWidget {
   /// system UI on dispose. Disable in widget tests to avoid platform calls.
   final bool lockSystemUi;
 
+  /// Whether entering locks the device to landscape. The manual fullscreen
+  /// button keeps this true; the automatic landscape entry keeps it false so
+  /// the device can rotate back to portrait.
+  final bool lockOrientation;
+
+  /// When true (automatic landscape entry), rotating back to portrait pops
+  /// this page automatically. Manual fullscreen keeps this false and waits
+  /// for the close button / back gesture.
+  final bool autoExitOnPortrait;
+
   @override
   State<FullscreenDashboardPage> createState() =>
       _FullscreenDashboardPageState();
 }
 
 class _FullscreenDashboardPageState extends State<FullscreenDashboardPage> {
+  bool _autoExitScheduled = false;
+
   @override
   void initState() {
     super.initState();
@@ -147,13 +167,15 @@ class _FullscreenDashboardPageState extends State<FullscreenDashboardPage> {
   /// its own try/catch: a missing channel (widget tests, desktop) must never
   /// break the instrument or leave the other call un-attempted.
   Future<void> _enterFullscreen() async {
-    try {
-      await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]);
-    } catch (_) {
-      // Platform channel unavailable: keep whatever orientation we are in.
+    if (widget.lockOrientation) {
+      try {
+        await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+      } catch (_) {
+        // Platform channel unavailable: keep whatever orientation we are in.
+      }
     }
     try {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
@@ -194,6 +216,22 @@ class _FullscreenDashboardPageState extends State<FullscreenDashboardPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.autoExitOnPortrait &&
+        MediaQuery.orientationOf(context) == Orientation.portrait &&
+        !_autoExitScheduled) {
+      _autoExitScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (MediaQuery.orientationOf(context) == Orientation.portrait) {
+          try {
+            TestLog.instance.add('ui', '转回竖屏，自动退出全屏仪表');
+          } catch (_) {}
+          Navigator.maybePop(context);
+        } else {
+          _autoExitScheduled = false;
+        }
+      });
+    }
     return Theme(
       data: buildHighContrastTheme(dark: true),
       child: Scaffold(
