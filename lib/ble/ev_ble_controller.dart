@@ -797,21 +797,23 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     StreamSubscription<List<int>>? notifySub;
     final android = Platform.isAndroid;
     try {
-      _log('bms', '开始连接（15 秒超时${android ? '；安卓：先建链，再申请高优先级连接与 MTU' : ''}）');
+      _log(
+        'bms',
+        '开始连接（15 秒超时${android ? '；安卓：建链后尽力协商 MTU 247（与 iOS 同款：带响应写、不请求高优先级）' : ''}）',
+      );
       await device.connect(
         license: License.nonprofit,
         timeout: const Duration(seconds: 15),
-        // On Android the BMS link is tuned after connecting: ask for a
-        // high-priority (shorter interval) connection first, then request the
-        // MTU on a best-effort basis. Doing the MTU exchange only after the
-        // priority request gives the weak BMS path more connection events
-        // before its first long GATT operation.
+        // On Android the BMS link negotiates its MTU after connecting on a
+        // best-effort basis. Since 2027-01-02 it no longer requests a
+        // high-priority (shorter interval) connection and writes with
+        // response, matching the parameters that stayed stable on iOS.
         mtu: android ? null : 247,
       );
       _log('bms', 'connect 返回（已连接=${device.isConnected}，MTU=${device.mtuNow}）');
       if (!_canRunBms(session)) return;
       if (android) {
-        await _tuneAndroidBmsLink(device);
+        await _negotiateAndroidBmsMtu(device);
         if (!_canRunBms(session)) return;
       }
 
@@ -839,10 +841,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
             'FFE1 通知=${notify.properties.notify}/指示=${notify.properties.indicate}；'
             'FFE2 写=${write.properties.write}/无响应写=${write.properties.writeWithoutResponse}',
       );
-      _log(
-        'bms',
-        '查询写入方式：${_useBmsWriteWithoutResponse(write) ? '无响应写（安卓）' : '带响应写'}',
-      );
+      _log('bms', '查询写入方式：带响应写（与 iOS 一致）');
       final initialRssi = await _readConnectedRssi(device);
       if (initialRssi != null) {
         _log('bms', '连接 RSSI=$initialRssi dBm');
@@ -860,27 +859,10 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         if (!_canRunBms(session)) return;
       }
 
-      var lastPriorityAt = DateTime.now();
       var lastRssiLogAt = DateTime.now();
-      var priorityErrorLogged = false;
       while (_canRunBms(session) && device.isConnected) {
         if (android) {
           final now = DateTime.now();
-          // Some Android stacks widen the connection interval again after a
-          // while. Re-assert high priority every 20 s on the fragile BMS link.
-          if (now.difference(lastPriorityAt) >= const Duration(seconds: 20)) {
-            lastPriorityAt = now;
-            try {
-              await device.requestConnectionPriority(
-                connectionPriorityRequest: ConnectionPriority.high,
-              );
-            } catch (e) {
-              if (!priorityErrorLogged) {
-                priorityErrorLogged = true;
-                _log('bms', '周期重提高优先级失败：${_friendlyError(e)}');
-              }
-            }
-          }
           if (now.difference(lastRssiLogAt) >= const Duration(seconds: 60)) {
             lastRssiLogAt = now;
             // Never block the 1 Hz polling on a diagnostics read: on a weak
@@ -964,11 +946,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       final pending = _PendingBms(expectedLength, completer);
       _bmsPending = pending;
       try {
-        await writeChar.write(
-          request,
-          withoutResponse: _useBmsWriteWithoutResponse(writeChar),
-          timeout: 5,
-        );
+        await writeChar.write(request, withoutResponse: false, timeout: 5);
         return (await completer.future.timeout(const Duration(seconds: 3)))
             .payload;
       } on TimeoutException catch (e) {
@@ -987,35 +965,15 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     throw lastError ?? StateError('彦阳查询失败');
   }
 
-  /// Android writes the BMS query without an ATT response.
+  /// Android-only BMS link tuning (2027-01-02: iOS-parity parameters).
   ///
-  /// The Yanyang FFE2 characteristic exposes both write modes. On a weak BLE
-  /// link the Android stack needed ~1 s per write-with-response and a retry
-  /// after a missed notification could fail with GATT 133 even though the BMS
-  /// was still alive. A write command removes the ATT-response round trip from
-  /// the query path; replies still arrive on FFE1 notifications, so requests
-  /// remain one-at-a-time. iOS keeps its verified with-response behaviour.
-  bool _useBmsWriteWithoutResponse(BluetoothCharacteristic characteristic) {
-    return Platform.isAndroid && characteristic.properties.writeWithoutResponse;
-  }
-
-  /// Android-only BMS link tuning.
-  ///
-  /// The Yanyang BMS is the weaker of the two radios in the field. On Android
-  /// its GATT round trips were slow and the link dropped with 133 GATT_ERROR
-  /// after a few seconds. Requesting a high-priority connection (shorter
-  /// connection interval) gives the link more attempts per second, and the
-  /// MTU is requested best-effort: if it fails the default 23-byte MTU still
-  /// works because notifications are reassembled by [_bmsAssembler].
-  Future<void> _tuneAndroidBmsLink(BluetoothDevice device) async {
-    try {
-      await device.requestConnectionPriority(
-        connectionPriorityRequest: ConnectionPriority.high,
-      );
-      _log('bms', '已请求高优先级连接（更短连接间隔），当前 MTU=${device.mtuNow}');
-    } catch (e) {
-      _log('bms', '请求高优先级连接失败：${_friendlyError(e)}');
-    }
+  /// The 2026 experiment requested a high-priority connection (11.25–15 ms
+  /// interval) and used write-without-response; field logs still showed the
+  /// BMS dropping every few seconds, while the same pack stayed connected on
+  /// iOS foreground for 20+ minutes. This build keeps the one-time best-effort
+  /// MTU 247 request (iOS negotiates a large ATT MTU automatically) and leaves
+  /// the connection interval and write type at the stack defaults.
+  Future<void> _negotiateAndroidBmsMtu(BluetoothDevice device) async {
     try {
       final mtu = await device.requestMtu(247, timeout: 8);
       _log('bms', 'MTU 请求完成：$mtu（当前 MTU=${device.mtuNow}）');

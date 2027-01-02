@@ -127,7 +127,8 @@ Future<void> main() async {
   - 凌博：`FFF0` 的 `FFF1` 通知 / `FFF2` 无响应写；`FFC0/FFC1` 认证写 `AT+BOND=<6 位数字>\r\n`（唯一非读写入，每次连接一次）；读帧 `AA 55 02 20 21`（系数，一次）与 `AA 55 02 22 23`（实时）。
   - 只读门：`ReadOnlyGate`；不要新增任何其它写入。
 - **链路管理（复用 `lib/ble/ev_ble_controller.dart`）**：自动连接默认开、持久化（`ble_auto_connect`）；BMS 与控制器各自独立的 session/计数器（`canRunLink` 守卫）；BMS 重连退避 **3/6/12/15 s**、控制器 **1/2/4/8/15 s**；BMS 连接后/断连时写诊断日志、连接 RSSI、每 60 s 的连接中 RSSI（`_logConnectedRssi` 异步，不阻塞轮询）；连续失败 ≥4 次后每 150 s 一次 4 s 广播探测（`_probeAdvertisementsIfDue`，日志 `广播探测：彦阳 …；控制器 …`）。**这些是 Android 0.9.1+34/36 的稳定性/诊断改动，iOS 可保留共享部分**。
-- **Android-only 不要移植**：`requestConnectionPriority`、MTU 247 的 Android 调优（`_tuneAndroidBmsLink`）、BMS 无响应写（`_useBmsWriteWithoutResponse`）、`RideKeepAlive`、`AppUpdater` 安装、FGS 相关分支。iOS 上 BLE 用 `flutter_blue_plus` 现有路径即可（iOS 自动协商 MTU）；**`EvBleController` 里 `Platform.isAndroid` 的代码不要改成通用**。
+- **Android-only 不要移植**：`requestConnectionPriority`、MTU 247 的 Android 调优（`_tuneAndroidBmsLink`）、BMS 无响应写（`_useBmsWriteWithoutResponse`）、`RideKeepAlive`、`AppUpdater` 安装、FGS 相关分支。
+  > 2027-01-02 晚 +37 起：Android BMS 也改为与 iOS 同款参数（带响应写、不请求高优先级、保留一次 MTU 247）；上述 `requestConnectionPriority` / `_tuneAndroidBmsLink` / `_useBmsWriteWithoutResponse` 已从 Android 删除，仅作历史记录；iOS 不需要移植任何 Android 旧调优。iOS 上 BLE 用 `flutter_blue_plus` 现有路径即可（iOS 自动协商 MTU）；**`EvBleController` 里 `Platform.isAndroid` 的代码不要改成通用**。
 - **车速**：`speedKmh = |rpm| × circumferenceMm × 60 / 1_000_000`；只有 0–160 km/h 有效；`rpm` 取 `LingboRealtimeReading.rpm` 绝对值。
 - **轮周**（`lib/car/car_metrics.dart`）：范围 800–2200 mm；默认 **1402 mm**；预设 `110/70-12 → 1402`（默认）、`100/80-12 → 1420`、`90/90-12 → 1426`、`80/90-12 → 1371`；键 `ev_ride_wheel_preset`、`ev_ride_wheel_circumference_mm`。
 - **新鲜度/在线**（`lib/car/car_telemetry.dart`）：控制器 >2.5 s 视为陈旧；BMS >6 s 视为陈旧；陈旧数据不显示为主数字/不参与续航与积分；状态：实时/连接中/陈旧/离线。
