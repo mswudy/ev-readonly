@@ -292,7 +292,7 @@ class CarTelemetry {
   String get phaseCurrentText {
     final phase = controller?.phaseCurrentAmps;
     if (phase == null) return '--';
-    return '${phase.toStringAsFixed(1)} A（推断）';
+    return '${phase.toStringAsFixed(1)} A';
   }
 
   String get busVoltageText => carVoltageText(controller?.busVoltageVolts);

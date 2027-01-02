@@ -141,6 +141,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   BluetoothDevice? _controllerDevice;
   StreamSubscription<List<int>>? _controllerNotifySub;
   final LingboFrameAssembler _lingboAssembler = LingboFrameAssembler();
+  int _lingboPhaseCurrentBase = LingboProtocol.defaultPhaseCurrentBase;
   DateTime? _controllerLastFrameAt;
   bool _rssiReadInFlight = false;
   bool _radioProbeInFlight = false;
@@ -1141,6 +1142,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     final old = _controllerDevice;
     _controllerDevice = null;
     _controllerReading = null;
+    _lingboPhaseCurrentBase = LingboProtocol.defaultPhaseCurrentBase;
     _lingboAssembler.reset();
     _controllerLastFrameAt = null;
     final session = _controllerSession;
@@ -1235,6 +1237,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       if (!_canRunController(session)) return;
 
       _lingboAssembler.reset();
+      _lingboPhaseCurrentBase = LingboProtocol.defaultPhaseCurrentBase;
       _controllerLastFrameAt = null;
       _controllerReading = null;
       notifySub = rx.onValueReceived.listen(
@@ -1314,8 +1317,24 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     if (!_isCurrentController(session)) return;
     final frames = _lingboAssembler.addChunk(value);
     for (final frame in frames) {
-      if (frame.command != 0x22 || !frame.isReply || frame.isError) continue;
-      final reading = LingboProtocol.parseRealtimeResponse(frame);
+      if (!frame.isReply || frame.isError) continue;
+      if (frame.command == 0x20) {
+        final calibration = LingboProtocol.parseCalibrationResponse(frame);
+        if (calibration != null) {
+          _lingboPhaseCurrentBase = calibration.phaseCurrentBase;
+          _log(
+            'controller',
+            '标定帧（0x20）：相电流基准=${calibration.phaseCurrentBase}，'
+                '相电压基准=${calibration.phaseVoltageBase}',
+          );
+        }
+        continue;
+      }
+      if (frame.command != 0x22) continue;
+      final reading = LingboProtocol.parseRealtimeResponse(
+        frame,
+        phaseCurrentBase: _lingboPhaseCurrentBase,
+      );
       if (reading == null) continue;
       _controllerReading = reading;
       if (!_controllerFirstFrameLogged) {
@@ -1500,7 +1519,7 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       'RPM=${reading.rpm} '
           '母线=${reading.busVoltageVolts?.toStringAsFixed(2) ?? '--'}V/'
           '${reading.busCurrentAmps?.toStringAsFixed(2) ?? '--'}A '
-          '相电流=${reading.phaseCurrentAmps?.toStringAsFixed(2) ?? '--'}A(推断) '
+          '相电流=${reading.phaseCurrentAmps?.toStringAsFixed(2) ?? '--'}A '
           '控制器温度=${reading.controllerTemperatureC?.toStringAsFixed(0) ?? '--'}℃ '
           '电机温度=${reading.motorTemperatureC?.toStringAsFixed(0) ?? '--'}℃ '
           '挡位=${reading.gear ?? '--'} '

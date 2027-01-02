@@ -11,6 +11,11 @@ import 'dart:math' as math;
 class LingboProtocol {
   LingboProtocol._();
 
+  /// Motor current calibration used before a 0x20 frame is received.
+  /// NinebotDash uses 512 as the safe default (`phase = sqrt(phaseSq) * base /
+  /// 1024`).
+  static const int defaultPhaseCurrentBase = 512;
+
   static const List<int> readMotorCoefficientsRequest = <int>[
     0xAA,
     0x55,
@@ -63,9 +68,46 @@ class LingboProtocol {
     return sum;
   }
 
+  /// Parses a 0x20 motor-coefficients reply.
+  ///
+  /// Payload bytes 0..1 are the phase-current base (u16, LE on the controllers
+  /// seen so far). NinebotDash also accepts a big-endian value when the
+  /// little-endian value is implausible. Zero/out-of-range values are ignored
+  /// so the caller keeps the previous/default base.
+  static LingboCalibration? parseCalibrationResponse(LingboFrame frame) {
+    if (frame.isError || !frame.isReply || frame.command != 0x20) return null;
+    final payload = frame.payload;
+    if (payload.length < 11) return null;
+
+    final leIBase = _i16LE(payload, 0).abs();
+    final leVBase = _i16LE(payload, 2).abs();
+    final beIBase = _i16BE(payload, 0).abs();
+    final beVBase = _i16BE(payload, 2).abs();
+    final lePlausible =
+        leIBase >= 1 && leIBase <= 8192 && leVBase >= 0 && leVBase <= 19999;
+    final bePlausible =
+        beIBase >= 1 && beIBase <= 8192 && beVBase >= 1 && beVBase <= 19999;
+    final chosenI = !lePlausible && bePlausible ? beIBase : leIBase;
+    final chosenV = !lePlausible && bePlausible ? beVBase : leVBase;
+    if (chosenI < 1 || chosenI > 8192) return null;
+    return LingboCalibration(
+      phaseCurrentBase: chosenI,
+      phaseVoltageBase: chosenV,
+    );
+  }
+
   /// Parses a 0x22 realtime reply. Returns null for any frame that is not a
   /// well-formed successful 0x22 response.
-  static LingboRealtimeReading? parseRealtimeResponse(LingboFrame frame) {
+  ///
+  /// The phase-current field is a **32-bit** squared raw value at payload 2.
+  /// The controller reports phase current as `sqrt(raw) * iBase / 1024`, where
+  /// `iBase` comes from the 0x20 calibration frame (default 512). See
+  /// NinebotDash's LingBoControllerDriver; this is controller data, not an
+  /// estimate derived from bus current.
+  static LingboRealtimeReading? parseRealtimeResponse(
+    LingboFrame frame, {
+    int phaseCurrentBase = defaultPhaseCurrentBase,
+  }) {
     if (frame.isError || !frame.isReply || frame.command != 0x22) return null;
     final payload = frame.payload;
     if (payload.length < 18) return null;
@@ -73,11 +115,15 @@ class LingboProtocol {
     final rawRpm = _i16LE(payload, 0);
     final rpm = rawRpm.abs();
 
-    // Phase current is reported as a squared raw value (u16 at payload 2).
-    // Reference: Cockpit LingboParser (MIT) derives it as sqrt(raw); the live
-    // display labels it as inferred until checked against a real ride log.
-    final phaseRaw = _u16LE(payload, 2);
-    final phaseCurrent = phaseRaw > 0 ? math.sqrt(phaseRaw.toDouble()) : null;
+    final phaseSquared = _u32LE(payload, 2);
+    final base = phaseCurrentBase >= 1 && phaseCurrentBase <= 8192
+        ? phaseCurrentBase
+        : defaultPhaseCurrentBase;
+    final phaseCurrent = math.sqrt(phaseSquared.toDouble()) * base / 1024.0;
+    final validPhase =
+        phaseCurrent.isFinite && phaseCurrent >= 0 && phaseCurrent <= 3200
+        ? phaseCurrent
+        : null;
 
     final voltageRaw = _u16LE(payload, 6);
     final voltage = voltageRaw / 100.0;
@@ -102,7 +148,7 @@ class LingboProtocol {
     return LingboRealtimeReading(
       rawRpm: rawRpm,
       rpm: rpm,
-      phaseCurrentAmps: phaseCurrent,
+      phaseCurrentAmps: validPhase,
       busVoltageVolts: voltage.isFinite && voltage >= 0 && voltage <= 200
           ? voltage
           : null,
@@ -117,6 +163,17 @@ class LingboProtocol {
       updatedAt: DateTime.now(),
     );
   }
+}
+
+/// The current/voltage bases reported by a 0x20 motor-coefficient reply.
+class LingboCalibration {
+  const LingboCalibration({
+    required this.phaseCurrentBase,
+    required this.phaseVoltageBase,
+  });
+
+  final int phaseCurrentBase;
+  final int phaseVoltageBase;
 }
 
 class LingboFrame {
@@ -197,9 +254,9 @@ class LingboRealtimeReading {
   /// Absolute mechanical RPM. Reverse direction is kept in [rawRpm].
   final int rpm;
 
-  /// Phase current inferred from the squared raw value at payload 2
-  /// (`sqrt(raw)`), following the public Cockpit parser. Null when the raw
-  /// value is zero. Not yet verified against our controller's live frames.
+  /// Controller-reported phase current: `sqrt(payload u32 at 2) * iBase /
+  /// 1024`, using the 0x20 calibration base (default 512). Null only when the
+  /// decoded value is non-finite or outside 0…3200 A.
   final double? phaseCurrentAmps;
   final double? busVoltageVolts;
   final double? busCurrentAmps;
@@ -215,6 +272,13 @@ int _u16LE(List<int> b, int offset) => b[offset] | (b[offset + 1] << 8);
 
 int _i16LE(List<int> b, int offset) {
   final value = _u16LE(b, offset);
+  return (value & 0x8000) != 0 ? value - 0x10000 : value;
+}
+
+int _u16BE(List<int> b, int offset) => (b[offset] << 8) | b[offset + 1];
+
+int _i16BE(List<int> b, int offset) {
+  final value = _u16BE(b, offset);
   return (value & 0x8000) != 0 ? value - 0x10000 : value;
 }
 

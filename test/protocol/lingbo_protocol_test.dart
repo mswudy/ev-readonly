@@ -65,7 +65,7 @@ void main() {
     test('parses a long 0x22 frame', () {
       final payload = List<int>.filled(36, 0);
       _setU16LE(payload, 0, 1500); // RPM
-      _setU16LE(payload, 2, 152); // phase-current² raw -> sqrt(152) A
+      _setU32LE(payload, 2, 152); // phase-current² raw
       _setU16LE(payload, 6, 7914); // 79.14 V
       _setI16LE(payload, 8, 625); // 12.50 A
       _setU16LE(payload, 10, 24);
@@ -78,7 +78,10 @@ void main() {
       expect(frame.isError, isFalse);
       expect(frame.command, 0x22);
 
-      final reading = LingboProtocol.parseRealtimeResponse(frame);
+      final reading = LingboProtocol.parseRealtimeResponse(
+        frame,
+        phaseCurrentBase: 1024,
+      );
       expect(reading, isNotNull);
       expect(reading!.rpm, 1500);
       expect(reading.rawRpm, 1500);
@@ -90,6 +93,63 @@ void main() {
       expect(reading.faultBits, 0x00010002);
       expect(reading.gear, 2);
       expect(reading.payloadLength, 36);
+    });
+
+    test(
+      'phase current is 32-bit squared raw times the motor calibration base',
+      () {
+        final payload = List<int>.filled(36, 0);
+        _setU16LE(payload, 6, 7914);
+        _setU32LE(payload, 2, 70000); // needs the full 32-bit field
+
+        final defaultReading = LingboProtocol.parseRealtimeResponse(
+          LingboFrame(_replyFrame(0x22, payload)),
+        );
+        expect(
+          defaultReading!.phaseCurrentAmps,
+          closeTo(math.sqrt(70000) * 512 / 1024, 1e-9),
+        );
+
+        final calibrated = LingboProtocol.parseRealtimeResponse(
+          LingboFrame(_replyFrame(0x22, payload)),
+          phaseCurrentBase: 640,
+        );
+        expect(
+          calibrated!.phaseCurrentAmps,
+          closeTo(math.sqrt(70000) * 640 / 1024, 1e-9),
+        );
+      },
+    );
+
+    test('parses the 0x20 motor calibration frame for the current base', () {
+      final payload = List<int>.filled(11, 0);
+      _setU16LE(payload, 0, 640);
+      _setU16LE(payload, 2, 7200);
+      final calibration = LingboProtocol.parseCalibrationResponse(
+        LingboFrame(_replyFrame(0x20, payload)),
+      );
+      expect(calibration, isNotNull);
+      expect(calibration!.phaseCurrentBase, 640);
+      expect(calibration.phaseVoltageBase, 7200);
+
+      // Big-endian fallback when the little-endian base is implausible.
+      final bePayload = List<int>.filled(11, 0);
+      bePayload[0] = 0x02;
+      bePayload[1] = 0x80; // BE 0x0280 = 640; LE would be 32770
+      bePayload[2] = 0x1C;
+      bePayload[3] = 0x20; // BE 0x1C20 = 7200
+      final be = LingboProtocol.parseCalibrationResponse(
+        LingboFrame(_replyFrame(0x20, bePayload)),
+      );
+      expect(be?.phaseCurrentBase, 640);
+      expect(be?.phaseVoltageBase, 7200);
+
+      expect(
+        LingboProtocol.parseCalibrationResponse(
+          LingboFrame(_replyFrame(0x20, List<int>.filled(5, 0))),
+        ),
+        isNull,
+      );
     });
 
     test(
@@ -146,7 +206,7 @@ void main() {
       expect(reading!.rpm, 500);
       expect(reading.rawRpm, -500);
       expect(reading.busCurrentAmps, closeTo(-5.0, 1e-9));
-      expect(reading.phaseCurrentAmps, isNull);
+      expect(reading.phaseCurrentAmps, 0);
       expect(reading.gear, isNull);
     });
 

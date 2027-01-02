@@ -43,7 +43,7 @@ void main() {
     expect(t.motorTemperatureText, '35℃');
     expect(t.bmsStateText, '放电');
     expect(t.faultText, '无故障');
-    expect(t.phaseCurrentText, '12.3 A（推断）');
+    expect(t.phaseCurrentText, '12.3 A');
     expect(t.alarms, isEmpty);
   });
 

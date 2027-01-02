@@ -406,7 +406,7 @@ void main() {
       expect(find.textContaining('车速 84 km/h'), findsNothing);
       expect(find.text('84 km/h'), findsOneWidget);
       expect(find.text('相电流'), findsOneWidget);
-      expect(find.text('12.3 A（推断）'), findsOneWidget);
+      expect(find.text('12.3 A'), findsOneWidget);
       expect(find.textContaining('故障：无故障'), findsOneWidget);
       expect(find.textContaining('油门'), findsNothing);
 
