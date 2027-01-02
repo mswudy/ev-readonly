@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
@@ -28,9 +29,13 @@ enum GpsState {
 /// Diagnostics in the test diary deliberately contain only state/accuracy/
 /// speed/altitude — never the raw latitude/longitude.
 class GpsService extends ChangeNotifier {
-  GpsService({bool? initiallyEnabled, GpsTrackStore? trackStore})
-    : _enabledOverride = initiallyEnabled,
-      _trackStore = trackStore ?? GpsTrackStore();
+  GpsService({
+    bool? initiallyEnabled,
+    GpsTrackStore? trackStore,
+    DateTime Function()? clock,
+  }) : _enabledOverride = initiallyEnabled,
+       _trackStore = trackStore ?? GpsTrackStore(),
+       _clock = clock ?? DateTime.now;
 
   static const String _prefsKey = 'ev_gps_enabled';
   static const Duration _staleAfter = Duration(seconds: 5);
@@ -38,6 +43,7 @@ class GpsService extends ChangeNotifier {
 
   final bool? _enabledOverride;
   final GpsTrackStore _trackStore;
+  final DateTime Function() _clock;
   bool _started = false;
   bool _disposed = false;
   bool _enabled = false;
@@ -56,6 +62,12 @@ class GpsService extends ChangeNotifier {
   double? _headingDeg;
   double? _altitudeM;
   double? _accuracyM;
+  List<GpsSample> _todaySamples = <GpsSample>[];
+  Set<String> _sampleKeys = <String>{};
+  List<GpsSample> _fileSamples = <GpsSample>[];
+  List<GpsSample> _liveSamples = <GpsSample>[];
+  String _samplesDayKey = '';
+  int _todayLoadGeneration = 0;
 
   bool get enabled => _enabled;
   bool get permissionGranted => _permissionGranted;
@@ -87,6 +99,17 @@ class GpsService extends ChangeNotifier {
   String get accuracyText =>
       accuracyM == null ? '--' : '±${accuracyM!.toStringAsFixed(0)} m';
 
+  /// Today's local track: samples loaded from the on-device JSONL file plus
+  /// live fixes received since, sorted by time. The coordinates stay on the
+  /// device — they are never uploaded and never written to TestLog.
+  ///
+  /// When the local date rolls over, the stale samples are dropped and the new
+  /// day's file is loaded in the background.
+  List<GpsSample> get todaySamples {
+    _syncSampleDay();
+    return UnmodifiableListView<GpsSample>(_todaySamples);
+  }
+
   /// Calibration hint: null unless the feature is active with a recent,
   /// accurate fix and a fresh controller speed.
   int? suggestedWheelCircumference({
@@ -115,6 +138,8 @@ class GpsService extends ChangeNotifier {
         _enabled = false;
       }
     }
+    if (_disposed) return;
+    await _loadTodaySamples();
     if (_disposed) return;
     if (_enabled) {
       await _startListening();
@@ -177,6 +202,11 @@ class GpsService extends ChangeNotifier {
     _log('手动重试 GPS 定位');
     await _startListening();
   }
+
+  /// Reloads today's samples from the on-device track file. Useful when the
+  /// app returns to the foreground or the local date has changed; live fixes
+  /// received so far are kept and merged without duplicates.
+  Future<void> reloadTodaySamples() => _loadTodaySamples();
 
   Future<void> openAppSettings() async {
     try {
@@ -316,19 +346,17 @@ class GpsService extends ChangeNotifier {
         : null;
     _fixCount++;
     if (position.latitude.isFinite && position.longitude.isFinite) {
-      unawaited(
-        _trackStore.append(
-          GpsSample(
-            recordedAt: position.timestamp,
-            latitude: position.latitude,
-            longitude: position.longitude,
-            speedKmh: _speedKmh,
-            headingDeg: _headingDeg,
-            altitudeM: _altitudeM,
-            accuracyM: _accuracyM,
-          ),
-        ),
+      final sample = GpsSample(
+        recordedAt: position.timestamp,
+        latitude: position.latitude,
+        longitude: position.longitude,
+        speedKmh: _speedKmh,
+        headingDeg: _headingDeg,
+        altitudeM: _altitudeM,
+        accuracyM: _accuracyM,
       );
+      unawaited(_trackStore.append(sample));
+      _rememberLiveSample(sample);
     }
     if (_state != GpsState.active) {
       _setState(GpsState.active, 'GPS 已定位');
@@ -345,6 +373,108 @@ class GpsService extends ChangeNotifier {
         '定位成功（第 $_fixCount 次更新）：精度 $accuracyText，'
         '速度 $speedText，方向 $headingText，海拔 $altitudeText',
       );
+    }
+  }
+
+  Future<void> _loadTodaySamples() async {
+    final now = _clock();
+    final key = GpsTrackStore.dayKey(now);
+    final generation = ++_todayLoadGeneration;
+    if (key != _samplesDayKey) {
+      _samplesDayKey = key;
+      _fileSamples = <GpsSample>[];
+      _liveSamples = <GpsSample>[
+        for (final sample in _liveSamples)
+          if (_sampleDayKeyOf(sample) == key) sample,
+      ];
+      _rebuildTodaySamples();
+    }
+    final loaded = await _trackStore.loadDay(now);
+    if (_disposed || generation != _todayLoadGeneration) return;
+    if (key != _samplesDayKey) return;
+    if (key != GpsTrackStore.dayKey(_clock())) {
+      // The local date rolled over while reading: load the new day instead.
+      unawaited(_loadTodaySamples());
+      return;
+    }
+    _fileSamples = loaded;
+    _rebuildTodaySamples();
+    if (loaded.isNotEmpty) {
+      _log('已加载当天本机轨迹 ${loaded.length} 个定位点');
+    }
+    _notify();
+  }
+
+  /// Drops samples from a previous local day and starts loading the new one.
+  void _syncSampleDay() {
+    final key = GpsTrackStore.dayKey(_clock());
+    if (key == _samplesDayKey) return;
+    _samplesDayKey = key;
+    _fileSamples = <GpsSample>[];
+    _liveSamples = <GpsSample>[
+      for (final sample in _liveSamples)
+        if (_sampleDayKeyOf(sample) == key) sample,
+    ];
+    _rebuildTodaySamples();
+    unawaited(_loadTodaySamples());
+  }
+
+  void _rememberLiveSample(GpsSample sample) {
+    _syncSampleDay();
+    if (_sampleDayKeyOf(sample) != _samplesDayKey) return;
+    if (!_sampleKeys.add(_sampleIdentity(sample))) return;
+    _liveSamples.add(sample);
+    final samples = _todaySamples;
+    samples.add(sample);
+    // Live fixes normally arrive in order; only pay for a sort when a late
+    // timestamp lands before the previous tail.
+    if (samples.length > 1 &&
+        sample.recordedAt.isBefore(samples[samples.length - 2].recordedAt)) {
+      _stableSortSamples(samples);
+    }
+  }
+
+  void _rebuildTodaySamples() {
+    final key = _samplesDayKey;
+    final merged = <GpsSample>[];
+    final keys = <String>{};
+    void add(GpsSample sample) {
+      if (_sampleDayKeyOf(sample) != key) return;
+      if (keys.add(_sampleIdentity(sample))) merged.add(sample);
+    }
+
+    for (final sample in _fileSamples) {
+      add(sample);
+    }
+    for (final sample in _liveSamples) {
+      add(sample);
+    }
+    _stableSortSamples(merged);
+    _todaySamples = merged;
+    _sampleKeys = keys;
+  }
+
+  static String _sampleDayKeyOf(GpsSample sample) =>
+      GpsTrackStore.dayKey(sample.recordedAt);
+
+  /// Two entries are the same fix when they share instant and position; a
+  /// live fix that was already flushed into the day file must not appear twice.
+  static String _sampleIdentity(GpsSample sample) {
+    final instant = sample.recordedAt.toUtc().microsecondsSinceEpoch;
+    return '$instant|${sample.latitude}|${sample.longitude}';
+  }
+
+  static void _stableSortSamples(List<GpsSample> samples) {
+    final indexed = <({int index, GpsSample sample})>[];
+    for (var i = 0; i < samples.length; i++) {
+      indexed.add((index: i, sample: samples[i]));
+    }
+    indexed.sort((a, b) {
+      final byTime = a.sample.recordedAt.compareTo(b.sample.recordedAt);
+      return byTime != 0 ? byTime : a.index.compareTo(b.index);
+    });
+    for (var i = 0; i < indexed.length; i++) {
+      samples[i] = indexed[i].sample;
     }
   }
 
@@ -418,6 +548,7 @@ class GpsService extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _todayLoadGeneration++;
     _stopHealthTimer();
     unawaited(_subscription?.cancel());
     _subscription = null;

@@ -8,9 +8,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../ble/ev_ble_controller.dart';
 import '../ui/app_theme.dart';
 import 'app_updater.dart';
+import 'fullscreen_dashboard.dart';
 import 'car_metrics.dart';
 import 'car_telemetry.dart';
 import 'gps_service.dart';
+import 'gps_quick_row.dart';
+import 'gps_track.dart';
+import 'metric_detail_sheet.dart';
+import 'ride_history_detail_page.dart';
+import 'ride_track.dart';
+import 'ride_track_page.dart';
+import 'telemetry_history.dart';
+import 'track_map.dart';
+import 'trend_charts.dart';
 import 'trip_computer.dart';
 
 /// Local-first Android car dashboard.
@@ -27,6 +37,7 @@ class CarDashboardPage extends StatefulWidget {
     required this.wheelCircumferenceMm,
     required this.trip,
     required this.gps,
+    required this.telemetryRecorder,
     this.appUpdater,
     this.onOpenSettings,
   });
@@ -35,6 +46,7 @@ class CarDashboardPage extends StatefulWidget {
   final ValueListenable<int> wheelCircumferenceMm;
   final TripComputer trip;
   final GpsService gps;
+  final TelemetryRecorder telemetryRecorder;
   final AppUpdater? appUpdater;
   final VoidCallback? onOpenSettings;
 
@@ -101,6 +113,21 @@ class _CarDashboardPageState extends State<CarDashboardPage> {
     }
   }
 
+  void _openFullscreen() {
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => FullscreenDashboardPage(
+            ble: widget.ble,
+            gps: widget.gps,
+            trip: widget.trip,
+            wheelCircumferenceMm: widget.wheelCircumferenceMm,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _controller.dispose();
@@ -116,6 +143,7 @@ class _CarDashboardPageState extends State<CarDashboardPage> {
         widget.wheelCircumferenceMm,
         widget.trip,
         widget.gps,
+        widget.telemetryRecorder,
         ?updater,
       ]),
       builder: (context, _) {
@@ -135,6 +163,7 @@ class _CarDashboardPageState extends State<CarDashboardPage> {
                   telemetry: telemetry,
                   appUpdater: updater,
                   onUpdateTap: widget.onOpenSettings,
+                  onOpenFullscreen: _openFullscreen,
                 ),
                 _PagePills(
                   labels: _pageLabels,
@@ -153,6 +182,7 @@ class _CarDashboardPageState extends State<CarDashboardPage> {
                     children: [
                       _OverviewPage(
                         telemetry: telemetry,
+                        gps: widget.gps,
                         landscape: landscape,
                         onOpenSettings: widget.onOpenSettings,
                       ),
@@ -166,6 +196,7 @@ class _CarDashboardPageState extends State<CarDashboardPage> {
                         telemetry: telemetry,
                         trip: widget.trip,
                         gps: widget.gps,
+                        telemetryRecorder: widget.telemetryRecorder,
                         landscape: landscape,
                         backgroundRecording: widget.ble.backgroundRecording,
                       ),
@@ -189,11 +220,13 @@ class _StatusStrip extends StatelessWidget {
     required this.telemetry,
     required this.appUpdater,
     required this.onUpdateTap,
+    this.onOpenFullscreen,
   });
 
   final CarTelemetry telemetry;
   final AppUpdater? appUpdater;
   final VoidCallback? onUpdateTap;
+  final VoidCallback? onOpenFullscreen;
 
   @override
   Widget build(BuildContext context) {
@@ -253,6 +286,15 @@ class _StatusStrip extends StatelessWidget {
                   ],
                 ),
               ),
+            ),
+          if (onOpenFullscreen != null)
+            IconButton(
+              tooltip: '全屏仪表',
+              onPressed: onOpenFullscreen,
+              icon: const Icon(Icons.fullscreen_rounded, size: 22),
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             ),
         ],
       ),
@@ -440,22 +482,54 @@ class _AlarmBanner extends StatelessWidget {
 class _OverviewPage extends StatelessWidget {
   const _OverviewPage({
     required this.telemetry,
+    required this.gps,
     required this.landscape,
     required this.onOpenSettings,
   });
 
   final CarTelemetry telemetry;
+  final GpsService gps;
   final bool landscape;
   final VoidCallback? onOpenSettings;
 
-  List<Widget> _tiles() => <Widget>[
-    _MetricTile(label: '电池总压', value: telemetry.packVoltageText),
-    _MetricTile(label: '电池电流', value: telemetry.packCurrentText),
-    _MetricTile(label: '单体压差', value: telemetry.cellDeltaText),
-    _MetricTile(label: 'MOS 温度', value: telemetry.mosTemperatureText),
-    _MetricTile(label: '控制器温度', value: telemetry.controllerTemperatureText),
-    _MetricTile(label: '电机温度', value: telemetry.motorTemperatureText),
-  ];
+  List<Widget> _tiles(BuildContext context) {
+    void openDetail() {
+      unawaited(showMetricDetailSheet(context, telemetry: telemetry, gps: gps));
+    }
+
+    return <Widget>[
+      _MetricTile(
+        label: '电池总压',
+        value: telemetry.packVoltageText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: '电池电流',
+        value: telemetry.packCurrentText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: '单体压差',
+        value: telemetry.cellDeltaText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: 'MOS 温度',
+        value: telemetry.mosTemperatureText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: '控制器温度',
+        value: telemetry.controllerTemperatureText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: '电机温度',
+        value: telemetry.motorTemperatureText,
+        onTap: openDetail,
+      ),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -480,6 +554,8 @@ class _OverviewPage extends StatelessWidget {
                   ),
                   const SizedBox(height: AppSpace.sm),
                   _SmallSpeedLine(telemetry: telemetry),
+                  const SizedBox(height: AppSpace.xs),
+                  GpsQuickRow(gps: gps),
                 ],
               ),
             ),
@@ -488,7 +564,7 @@ class _OverviewPage extends StatelessWidget {
               flex: 12,
               child: SingleChildScrollView(
                 child: telemetry.hasSavedOrLive
-                    ? _MetricGrid(tiles: _tiles(), columns: 2)
+                    ? _MetricGrid(tiles: _tiles(context), columns: 2)
                     : _CarEmptyCard(onOpenSettings: onOpenSettings),
               ),
             ),
@@ -509,9 +585,11 @@ class _OverviewPage extends StatelessWidget {
           _EnergyHero(telemetry: telemetry, landscape: false),
           const SizedBox(height: AppSpace.sm),
           _SmallSpeedLine(telemetry: telemetry),
+          const SizedBox(height: AppSpace.xs),
+          GpsQuickRow(gps: gps),
           const SizedBox(height: AppSpace.sm),
           if (telemetry.hasSavedOrLive)
-            _MetricGrid(tiles: _tiles(), columns: 2)
+            _MetricGrid(tiles: _tiles(context), columns: 2)
           else
             _CarEmptyCard(onOpenSettings: onOpenSettings),
         ],
@@ -718,10 +796,11 @@ class _MetricGrid extends StatelessWidget {
 }
 
 class _MetricTile extends StatelessWidget {
-  const _MetricTile({required this.label, required this.value});
+  const _MetricTile({required this.label, required this.value, this.onTap});
 
   final String label;
   final String value;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -729,50 +808,67 @@ class _MetricTile extends StatelessWidget {
     final scheme = theme.colorScheme;
     return Semantics(
       label: '$label $value',
+      button: onTap != null,
       excludeSemantics: true,
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 64),
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: scheme.outlineVariant.withValues(alpha: 0.6),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: scheme.onSurfaceVariant,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-              ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 64),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.6),
             ),
-            const SizedBox(height: 2),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(
-                value,
-                maxLines: 1,
-                style: TextStyle(
-                  color: scheme.onSurface,
-                  fontSize: 22,
-                  height: 1.05,
-                  fontWeight: FontWeight.w800,
-                  fontFeatures: const <FontFeature>[
-                    FontFeature.tabularFigures(),
-                  ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: scheme.onSurfaceVariant,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (onTap != null)
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 16,
+                      color: scheme.outline,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: scheme.onSurface,
+                    fontSize: 22,
+                    height: 1.05,
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: const <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -792,19 +888,45 @@ class _BatteryPage extends StatelessWidget {
   final TripComputer trip;
   final bool landscape;
 
-  List<Widget> _tiles() => <Widget>[
-    _MetricTile(label: '剩余 / 设计容量', value: telemetry.bmsCapacityText),
-    _MetricTile(label: 'SOH', value: telemetry.bmsSohText),
-    _MetricTile(label: '循环次数', value: telemetry.bmsCyclesText),
-    _MetricTile(label: 'MOS 温度', value: telemetry.mosTemperatureText),
-    _MetricTile(label: '告警', value: telemetry.alarmBitsText),
-    _MetricTile(label: '今日实测能耗', value: trip.todayEnergyText),
-  ];
+  List<Widget> _tiles(BuildContext context) {
+    void openDetail() {
+      unawaited(showMetricDetailSheet(context, telemetry: telemetry));
+    }
+
+    return <Widget>[
+      _MetricTile(
+        label: '剩余 / 设计容量',
+        value: telemetry.bmsCapacityText,
+        onTap: openDetail,
+      ),
+      _MetricTile(label: 'SOH', value: telemetry.bmsSohText, onTap: openDetail),
+      _MetricTile(
+        label: '循环次数',
+        value: telemetry.bmsCyclesText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: 'MOS 温度',
+        value: telemetry.mosTemperatureText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: '告警',
+        value: telemetry.alarmBitsText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: '今日实测能耗',
+        value: trip.todayEnergyText,
+        onTap: openDetail,
+      ),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
     final cellCard = _CellCard(telemetry: telemetry);
-    final stats = _MetricGrid(tiles: _tiles(), columns: 2);
+    final stats = _MetricGrid(tiles: _tiles(context), columns: 2);
     if (landscape) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(
@@ -1138,19 +1260,49 @@ class _MotorPage extends StatelessWidget {
   final CarTelemetry telemetry;
   final bool landscape;
 
-  List<Widget> _tiles() => <Widget>[
-    _MetricTile(label: '母线电压', value: telemetry.busVoltageText),
-    _MetricTile(label: '母线电流', value: telemetry.busCurrentText),
-    _MetricTile(label: '控制器功率', value: telemetry.controllerOnlyPowerText),
-    _MetricTile(label: '相电流', value: telemetry.phaseCurrentText),
-    _MetricTile(label: '控制器温度', value: telemetry.controllerTemperatureText),
-    _MetricTile(label: '电机温度', value: telemetry.motorTemperatureText),
-  ];
+  List<Widget> _tiles(BuildContext context) {
+    void openDetail() {
+      unawaited(showMetricDetailSheet(context, telemetry: telemetry));
+    }
+
+    return <Widget>[
+      _MetricTile(
+        label: '母线电压',
+        value: telemetry.busVoltageText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: '母线电流',
+        value: telemetry.busCurrentText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: '控制器功率',
+        value: telemetry.controllerOnlyPowerText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: '相电流',
+        value: telemetry.phaseCurrentText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: '控制器温度',
+        value: telemetry.controllerTemperatureText,
+        onTap: openDetail,
+      ),
+      _MetricTile(
+        label: '电机温度',
+        value: telemetry.motorTemperatureText,
+        onTap: openDetail,
+      ),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
     final hero = _MotorHero(telemetry: telemetry, landscape: landscape);
-    final grid = _MetricGrid(tiles: _tiles(), columns: 2);
+    final grid = _MetricGrid(tiles: _tiles(context), columns: 2);
     if (landscape) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(
@@ -1275,6 +1427,7 @@ class _TripPage extends StatelessWidget {
     required this.telemetry,
     required this.trip,
     required this.gps,
+    required this.telemetryRecorder,
     required this.landscape,
     required this.backgroundRecording,
   });
@@ -1282,6 +1435,7 @@ class _TripPage extends StatelessWidget {
   final CarTelemetry telemetry;
   final TripComputer trip;
   final GpsService gps;
+  final TelemetryRecorder telemetryRecorder;
   final bool landscape;
   final bool backgroundRecording;
 
@@ -1353,7 +1507,38 @@ class _TripPage extends StatelessWidget {
     );
     final rangeCard = _TripRangeCard(telemetry: telemetry, trip: trip);
     final gpsCard = _GpsCard(gps: gps, telemetry: telemetry);
-    final historyCard = _RideHistoryCard(trip: trip);
+    final historyCard = _RideHistoryCard(
+      trip: trip,
+      onOpen: (record) {
+        unawaited(
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => RideHistoryDetailPage(
+                record: record,
+                telemetryStore: telemetryRecorder.store,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    final track = RideTrack.fromSamples(gps.todaySamples);
+    final latest = track.latestSegment;
+    final trackSamples = latest?.samples ?? const <GpsSample>[];
+    final trackCard = _TrackCard(
+      samples: trackSamples,
+      height: landscape ? 170 : 220,
+      onOpen: () {
+        unawaited(
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => RideTrackPage(samples: trackSamples),
+            ),
+          ),
+        );
+      },
+    );
+    final trendCard = _TrendCard(recorder: telemetryRecorder);
     final note = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Text(
@@ -1391,6 +1576,10 @@ class _TripPage extends StatelessWidget {
                   children: [
                     todayCard,
                     const SizedBox(height: 8),
+                    trackCard,
+                    const SizedBox(height: 8),
+                    trendCard,
+                    const SizedBox(height: 8),
                     rangeCard,
                     const SizedBox(height: 8),
                     gpsCard,
@@ -1417,6 +1606,10 @@ class _TripPage extends StatelessWidget {
           sessionCard,
           const SizedBox(height: 10),
           todayCard,
+          const SizedBox(height: 10),
+          trackCard,
+          const SizedBox(height: 10),
+          trendCard,
           const SizedBox(height: 10),
           rangeCard,
           const SizedBox(height: 10),
@@ -1620,9 +1813,10 @@ class _Fact extends StatelessWidget {
 }
 
 class _RideHistoryCard extends StatelessWidget {
-  const _RideHistoryCard({required this.trip});
+  const _RideHistoryCard({required this.trip, this.onOpen});
 
   final TripComputer trip;
+  final ValueChanged<RideRecord>? onOpen;
 
   String _timeLabel(RideRecord record) {
     final start = record.startedAt.toLocal();
@@ -1708,40 +1902,56 @@ class _RideHistoryCard extends StatelessWidget {
                 ),
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _timeLabel(records[i]),
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const <FontFeature>[
-                          FontFeature.tabularFigures(),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: onOpen == null ? null : () => onOpen!(records[i]),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _timeLabel(records[i]),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                fontFeatures: const <FontFeature>[
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (onOpen != null)
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 18,
+                              color: scheme.outline,
+                            ),
                         ],
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${carTripDistanceText(records[i].distanceKm)} · '
-                      '${carDurationText(Duration(milliseconds: records[i].movingMs))} · '
-                      '平均 ${records[i].avgSpeedKmh?.round() ?? '--'} km/h · '
-                      '最高 ${records[i].maxSpeedKmh.round()} km/h',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontSize: 12.5,
-                        fontFeatures: const <FontFeature>[
-                          FontFeature.tabularFigures(),
-                        ],
+                      const SizedBox(height: 2),
+                      Text(
+                        '${carTripDistanceText(records[i].distanceKm)} · '
+                        '${carDurationText(Duration(milliseconds: records[i].movingMs))} · '
+                        '平均 ${records[i].avgSpeedKmh?.round() ?? '--'} km/h · '
+                        '最高 ${records[i].maxSpeedKmh.round()} km/h',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontSize: 12.5,
+                          fontFeatures: const <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
+                        ),
                       ),
-                    ),
-                    Text(
-                      '能耗 ${records[i].energyWh.round()} Wh · 电耗 '
-                      '${records[i].whPerKm == null ? '--' : '${records[i].whPerKm!.toStringAsFixed(1)} Wh/km'}',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontSize: 12.5,
+                      Text(
+                        '能耗 ${records[i].energyWh.round()} Wh · 电耗 '
+                        '${records[i].whPerKm == null ? '--' : '${records[i].whPerKm!.toStringAsFixed(1)} Wh/km'}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontSize: 12.5,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -1909,6 +2119,176 @@ class _GpsCard extends StatelessWidget {
         border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
       ),
       child: body,
+    );
+  }
+}
+
+class _TrackCard extends StatelessWidget {
+  const _TrackCard({
+    required this.samples,
+    required this.height,
+    required this.onOpen,
+  });
+
+  final List<GpsSample> samples;
+  final double height;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final empty = samples.isEmpty;
+    final segment = RideTrackSegment(samples: samples);
+    final minAlt = segment.minAltitudeM;
+    final maxAlt = segment.maxAltitudeM;
+    final altitude = minAlt == null || maxAlt == null
+        ? '--'
+        : '${minAlt.round()}–${maxAlt.round()} m';
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.route_rounded, size: 18, color: scheme.primary),
+              const SizedBox(width: 6),
+              Text(
+                '最近轨迹',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              if (!empty)
+                TextButton.icon(
+                  onPressed: onOpen,
+                  icon: const Icon(Icons.open_in_full_rounded, size: 15),
+                  label: const Text('大图'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+            ],
+          ),
+          if (empty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(2, 10, 2, 6),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.location_searching_rounded,
+                    size: 20,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '开启 GPS 辅助并骑行后，这里会显示最近一段轨迹和高德地图底图（需联网）。',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 12.5,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else ...[
+            const SizedBox(height: 6),
+            RideTrackMap(
+              samples: samples,
+              height: height,
+              interactive: false,
+              currentPosition: samples.last,
+              onTap: (_) => onOpen(),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 18,
+              runSpacing: 6,
+              children: [
+                _TrackMeta(label: '轨迹点', value: '${segment.sampleCount}'),
+                _TrackMeta(
+                  label: '时长',
+                  value: carDurationText(segment.duration),
+                ),
+                _TrackMeta(label: '海拔', value: altitude),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _TrackMeta extends StatelessWidget {
+  const _TrackMeta({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '$label ',
+          style: TextStyle(
+            color: scheme.onSurfaceVariant,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        Text(
+          value,
+          style: TextStyle(
+            color: scheme.onSurface,
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TrendCard extends StatelessWidget {
+  const _TrendCard({required this.recorder});
+
+  final TelemetryRecorder recorder;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      child: RideTrendCharts(
+        samples: recorder.todaySamples,
+        title: '今日趋势',
+        maxPoints: 120,
+        chartHeight: 52,
+        emptyText: '开始骑行并记录几秒后，这里会显示功率、母线电流和海拔曲线',
+      ),
     );
   }
 }

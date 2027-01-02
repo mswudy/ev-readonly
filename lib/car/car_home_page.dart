@@ -11,10 +11,12 @@ import 'background_recording_guard.dart';
 import 'car_dashboard_page.dart';
 import 'car_metrics.dart';
 import 'car_settings_page.dart';
+import 'car_theme_controller.dart';
 import 'car_telemetry.dart';
 import 'diagnostic_uploader.dart';
 import 'gps_service.dart';
 import 'ride_motion_detector.dart';
+import 'telemetry_history.dart';
 import 'trip_computer.dart';
 
 /// Root of the offline Android car edition.
@@ -24,10 +26,16 @@ import 'trip_computer.dart';
 /// (landscape); the same state/controllers are kept in an [IndexedStack], so
 /// rotating the device never reconnects BLE.
 class CarHomePage extends StatefulWidget {
-  const CarHomePage({super.key, required this.ble, this.clock});
+  const CarHomePage({
+    super.key,
+    required this.ble,
+    this.clock,
+    this.themeController,
+  });
 
   final EvBleController ble;
   final DateTime Function()? clock;
+  final CarThemeController? themeController;
 
   @override
   State<CarHomePage> createState() => _CarHomePageState();
@@ -42,6 +50,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   late final AppUpdater _appUpdater;
   late final TripComputer _trip;
   late final GpsService _gps;
+  late final TelemetryRecorder _telemetry;
   late final DateTime Function() _clock;
   late final RideMotionDetector _motion;
   late final BackgroundRecordingGuard _backgroundGuard;
@@ -65,6 +74,15 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     _trip = TripComputer(ble: ble, wheelCircumferenceMm: _wheelCircumferenceMm);
     _gps = GpsService();
     _clock = widget.clock ?? DateTime.now;
+    _telemetry = TelemetryRecorder(
+      telemetryProvider: () => CarTelemetry.from(
+        ble: ble,
+        wheelCircumferenceMm: _wheelCircumferenceMm.value,
+        measuredWhPerKm: _trip.measuredWhPerKm,
+      ),
+      altitudeProvider: () => _gps.altitudeM,
+      clock: _clock,
+    );
     _motion = RideMotionDetector();
     _backgroundGuard = BackgroundRecordingGuard();
     _diagnosticUploader = DiagnosticUploader();
@@ -83,6 +101,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     unawaited(_startTestLog());
     unawaited(_trip.start());
     unawaited(_gps.start());
+    unawaited(_telemetry.start());
     unawaited(_diagnosticUploader.start());
     unawaited(_appUpdater.start());
   }
@@ -116,6 +135,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     _keepAliveActive = false;
     _appUpdater.removeListener(_onUpdaterChanged);
     _appUpdater.dispose();
+    _telemetry.dispose();
     _gps.dispose();
     _trip.dispose();
     _wheelCircumferenceMm.dispose();
@@ -308,6 +328,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
               wheelCircumferenceMm: _wheelCircumferenceMm,
               trip: _trip,
               gps: _gps,
+              telemetryRecorder: _telemetry,
               appUpdater: _appUpdater,
               onOpenSettings: () => _selectTab(1),
             ),
@@ -317,6 +338,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
               diagnosticUploader: _diagnosticUploader,
               appUpdater: _appUpdater,
               gps: _gps,
+              themeController: widget.themeController,
             ),
           ],
         );

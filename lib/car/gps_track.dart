@@ -89,6 +89,22 @@ class GpsTrackStore {
     }
   }
 
+  /// `YYYY-MM-DD` key for the local calendar day of [day], matching the daily
+  /// file names written by [append].
+  static String dayKey(DateTime day) {
+    final local = day.toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)}';
+  }
+
+  Future<String?> _resolveDirectory() async {
+    try {
+      return await (_directoryFuture ??= _directoryResolver());
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> append(GpsSample sample) {
     final next = _queue.then((_) => _append(sample)).catchError((Object _) {});
     _queue = next;
@@ -96,17 +112,95 @@ class GpsTrackStore {
   }
 
   Future<void> _append(GpsSample sample) async {
-    final rawDirectory = await (_directoryFuture ??= _directoryResolver());
+    final rawDirectory = await _resolveDirectory();
     final directory = rawDirectory?.trim();
     if (directory == null || directory.isEmpty) return;
     final day = _clock().toLocal();
-    String two(int value) => value.toString().padLeft(2, '0');
-    final dayKey = '${day.year}-${two(day.month)}-${two(day.day)}';
-    final file = File('$directory/$filePrefix$dayKey$fileSuffix');
+    final file = File('$directory/$filePrefix${dayKey(day)}$fileSuffix');
     await file.writeAsString(
       '${jsonEncode(sample.toJson())}\n',
       mode: FileMode.append,
       flush: false,
     );
+  }
+
+  /// Reads the local daily track file for [day] (local calendar day) and
+  /// returns its samples sorted by time. Malformed lines are skipped, a
+  /// missing file or directory yields an empty list, and queued appends are
+  /// awaited first so a just-recorded sample is visible.
+  Future<List<GpsSample>> loadDay(DateTime day) async {
+    final rawDirectory = await _resolveDirectory();
+    final directory = rawDirectory?.trim();
+    if (directory == null || directory.isEmpty) return const <GpsSample>[];
+    await _queue;
+    final file = File('$directory/$filePrefix${dayKey(day)}$fileSuffix');
+    return _readSamples(file);
+  }
+
+  /// Reads every local daily track file touched by [start]..[end] and returns
+  /// the samples whose recorded time falls inside the inclusive range, sorted
+  /// by time. Missing days/files are skipped and malformed lines are ignored.
+  Future<List<GpsSample>> loadRange(DateTime start, DateTime end) async {
+    if (end.isBefore(start)) return const <GpsSample>[];
+    final rawDirectory = await _resolveDirectory();
+    final directory = rawDirectory?.trim();
+    if (directory == null || directory.isEmpty) return const <GpsSample>[];
+    await _queue;
+    final startLocal = start.toLocal();
+    final endLocal = end.toLocal();
+    var day = DateTime(startLocal.year, startLocal.month, startLocal.day);
+    final lastDay = DateTime(endLocal.year, endLocal.month, endLocal.day);
+    final samples = <GpsSample>[];
+    while (!day.isAfter(lastDay)) {
+      final file = File('$directory/$filePrefix${dayKey(day)}$fileSuffix');
+      final daySamples = await _readSamples(file);
+      for (final sample in daySamples) {
+        final time = sample.recordedAt;
+        if (!time.isBefore(start) && !time.isAfter(end)) {
+          samples.add(sample);
+        }
+      }
+      // Normalising the day component handles month/year rollover and DST.
+      day = DateTime(day.year, day.month, day.day + 1);
+    }
+    return _sortSamples(samples);
+  }
+
+  Future<List<GpsSample>> _readSamples(File file) async {
+    if (!await file.exists()) return const <GpsSample>[];
+    final samples = <GpsSample>[];
+    try {
+      final lines = file
+          .openRead()
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter());
+      await for (final line in lines) {
+        final text = line.trim();
+        if (text.isEmpty) continue;
+        try {
+          final sample = GpsSample.tryParse(jsonDecode(text));
+          if (sample != null) samples.add(sample);
+        } catch (_) {
+          // A torn or corrupt line must not hide the rest of the day.
+        }
+      }
+    } catch (_) {
+      return const <GpsSample>[];
+    }
+    return _sortSamples(samples);
+  }
+
+  /// Stable chronological sort: samples sharing a timestamp keep their file
+  /// order so the rebuilt track is deterministic.
+  static List<GpsSample> _sortSamples(List<GpsSample> samples) {
+    final indexed = <({int index, GpsSample sample})>[];
+    for (var i = 0; i < samples.length; i++) {
+      indexed.add((index: i, sample: samples[i]));
+    }
+    indexed.sort((a, b) {
+      final byTime = a.sample.recordedAt.compareTo(b.sample.recordedAt);
+      return byTime != 0 ? byTime : a.index.compareTo(b.index);
+    });
+    return <GpsSample>[for (final entry in indexed) entry.sample];
   }
 }

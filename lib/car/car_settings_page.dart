@@ -12,6 +12,7 @@ import '../ui/settings_widgets.dart';
 import '../ui/test_log_page.dart';
 import 'app_updater.dart';
 import 'car_metrics.dart';
+import 'car_theme_controller.dart';
 import 'car_telemetry.dart';
 import 'diagnostic_uploader.dart';
 import 'gps_service.dart';
@@ -27,6 +28,7 @@ class CarSettingsPage extends StatelessWidget {
     required this.diagnosticUploader,
     required this.appUpdater,
     required this.gps,
+    this.themeController,
   });
 
   final EvBleController ble;
@@ -34,6 +36,7 @@ class CarSettingsPage extends StatelessWidget {
   final DiagnosticUploader diagnosticUploader;
   final AppUpdater appUpdater;
   final GpsService gps;
+  final CarThemeController? themeController;
 
   static const String _wheelPresetKey = 'ev_ride_wheel_preset';
   static const String _wheelCircumferenceKey = 'ev_ride_wheel_circumference_mm';
@@ -100,6 +103,7 @@ class CarSettingsPage extends StatelessWidget {
         diagnosticUploader,
         appUpdater,
         gps,
+        ?themeController,
       ]),
       builder: (context, _) {
         final bms = ble.bmsName?.trim();
@@ -213,6 +217,24 @@ class CarSettingsPage extends StatelessWidget {
                 ],
               ),
             ),
+            if (themeController != null) ...[
+              const SectionHeader(title: '显示'),
+              AppCard(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+                child: Column(
+                  children: [
+                    SettingsSwitchRow(
+                      icon: Icons.contrast_rounded,
+                      title: '日间高对比（强光模式）',
+                      subtitle: '白底黑字、加粗数字；适合白天强光下看清仪表',
+                      value: themeController!.highContrast,
+                      onChanged: (value) =>
+                          themeController!.setHighContrast(value),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SectionHeader(title: '诊断日志上传'),
             AppCard(
               padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
