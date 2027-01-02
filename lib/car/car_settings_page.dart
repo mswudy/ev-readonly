@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../ble/ev_ble_controller.dart';
 import '../diagnostics/test_log.dart';
@@ -14,10 +15,12 @@ import 'car_metrics.dart';
 import 'car_telemetry.dart';
 import 'diagnostic_uploader.dart';
 import 'gps_service.dart';
+import 'ios_update_checker.dart';
 
-/// Settings hub for the local-first car edition. Only local Bluetooth, wheel
-/// calibration, diagnostics and the optional diagnostic-log upload live here;
-/// the Android APK updater appears only on Android.
+/// Settings hub for the local-first car edition. Local Bluetooth, wheel
+/// calibration, diagnostics and the optional diagnostic-log upload live here.
+/// Updates differ by platform: Android downloads and installs an APK in-app;
+/// iOS only checks the N1 for a newer build and opens a browser download link.
 class CarSettingsPage extends StatelessWidget {
   const CarSettingsPage({
     super.key,
@@ -27,6 +30,7 @@ class CarSettingsPage extends StatelessWidget {
     required this.appUpdater,
     required this.gps,
     this.isIOS = false,
+    this.iosUpdateChecker,
   });
 
   final EvBleController ble;
@@ -35,6 +39,7 @@ class CarSettingsPage extends StatelessWidget {
   final AppUpdater appUpdater;
   final GpsService gps;
   final bool isIOS;
+  final IosUpdateChecker? iosUpdateChecker;
 
   static const String _wheelPresetKey = 'ev_ride_wheel_preset';
   static const String _wheelCircumferenceKey = 'ev_ride_wheel_circumference_mm';
@@ -90,6 +95,38 @@ class CarSettingsPage extends StatelessWidget {
     }
   }
 
+  /// iOS never installs anything itself: open the public HTTPS link in the
+  /// system browser; when that fails, copy the link so it can be pasted into
+  /// Safari. The IPA is never fetched or installed by the app.
+  Future<void> _openIosDownload(
+    BuildContext context,
+    IosUpdateInfo info,
+  ) async {
+    final uri = Uri.tryParse(info.downloadUrl);
+    if (uri == null || uri.scheme != 'https') return;
+    var opened = false;
+    try {
+      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      opened = false;
+    }
+    if (opened || !context.mounted) return;
+    await Clipboard.setData(ClipboardData(text: info.downloadUrl));
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(const SnackBar(content: Text('无法打开浏览器，已复制下载链接')));
+  }
+
+  Future<void> _copyIosDownloadLink(
+    BuildContext context,
+    IosUpdateInfo info,
+  ) async {
+    await Clipboard.setData(ClipboardData(text: info.downloadUrl));
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(const SnackBar(content: Text('下载链接已复制')));
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -101,6 +138,7 @@ class CarSettingsPage extends StatelessWidget {
         diagnosticUploader,
         appUpdater,
         gps,
+        ?iosUpdateChecker,
       ]),
       builder: (context, _) {
         final bms = ble.bmsName?.trim();
@@ -256,6 +294,47 @@ class CarSettingsPage extends StatelessWidget {
                       ),
                     ],
                   ],
+                ),
+              ),
+            ],
+            if (isIOS && iosUpdateChecker != null) ...[
+              const SectionHeader(title: '应用更新'),
+              AppCard(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+                child: Column(
+                  children: [
+                    SettingsNavRow(
+                      icon: Icons.system_update_rounded,
+                      title: '检查更新',
+                      subtitle: iosUpdateChecker!.configured
+                          ? '${iosUpdateChecker!.status} · 当前 ${iosUpdateChecker!.currentVersionLabel}'
+                          : '未配置更新地址或令牌',
+                      onTap: () => iosUpdateChecker!.checkForUpdate(),
+                    ),
+                    if (iosUpdateChecker!.hasUpdate &&
+                        iosUpdateChecker!.info != null) ...[
+                      Divider(
+                        height: 1,
+                        color: theme.colorScheme.outlineVariant,
+                      ),
+                      _IosUpdateCard(
+                        info: iosUpdateChecker!.info!,
+                        onOpenDownload: () =>
+                            _openIosDownload(context, iosUpdateChecker!.info!),
+                        onCopyLink: () => _copyIosDownloadLink(
+                          context,
+                          iosUpdateChecker!.info!,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, AppSpace.xs, 4, 0),
+                child: Text(
+                  'iOS 不能在应用内自动安装更新：检查到新版后，在浏览器下载 IPA，再用 iloader / SideStore 导入安装。',
+                  style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
                 ),
               ),
             ],
@@ -704,6 +783,73 @@ class _UpdateCard extends StatelessWidget {
                     ? '安装更新'
                     : '下载并安装',
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// iOS update notice: metadata plus a browser download link. There is no
+/// download/install button here on purpose — iOS does not allow the app to
+/// install an IPA; iloader / SideStore does that after the browser download.
+class _IosUpdateCard extends StatelessWidget {
+  const _IosUpdateCard({
+    required this.info,
+    required this.onOpenDownload,
+    required this.onCopyLink,
+  });
+
+  final IosUpdateInfo info;
+  final VoidCallback onOpenDownload;
+  final VoidCallback onCopyLink;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '发现新版本 ${info.label}',
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (info.notes.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              info.notes,
+              style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
+            ),
+          ],
+          if (info.size > 0) ...[
+            const SizedBox(height: AppSpace.sm),
+            Text(
+              '${(info.size / 1048576).toStringAsFixed(1)} MB · 下载链接来自你的 N1',
+              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12.5),
+            ),
+          ],
+          const SizedBox(height: AppSpace.sm),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: onOpenDownload,
+              icon: const Icon(Icons.open_in_browser_rounded),
+              label: const Text('打开下载链接'),
+            ),
+          ),
+          const SizedBox(height: AppSpace.xs),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: onCopyLink,
+              icon: const Icon(Icons.link_rounded),
+              label: const Text('复制下载链接'),
             ),
           ),
         ],

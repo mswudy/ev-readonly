@@ -136,7 +136,7 @@ void main() {
   });
 
   group('iOS car UI', () {
-    testWidgets('iOS never starts Android-only channels and hides update UI', (
+    testWidgets('iOS never starts Android-only channels or the APK updater', (
       tester,
     ) async {
       final calls = <String>[];
@@ -188,8 +188,6 @@ void main() {
       await tester.tap(find.text('设置'));
       await tester.pumpAndSettle();
       expect(find.text('蓝牙设备'), findsOneWidget);
-      expect(find.text('应用更新'), findsNothing);
-      expect(find.text('检查更新'), findsNothing);
       expect(calls, isEmpty);
 
       await tester.scrollUntilVisible(
@@ -198,6 +196,19 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       expect(calls, isEmpty);
+      // iOS has its own update row, but it only reads N1 metadata: this test
+      // build has no token, so it must stay "未配置" and offer no download.
+      await tester.scrollUntilVisible(
+        find.text('检查更新'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('应用更新'), findsOneWidget);
+      expect(find.textContaining('未配置更新地址或令牌'), findsOneWidget);
+      expect(find.text('下载并安装'), findsNothing);
+      expect(find.text('打开下载链接'), findsNothing);
+      expect(calls, isEmpty);
+      expect(updateRequests, 0);
       await tester.drag(find.byType(Scrollable).first, const Offset(0, 600));
       await tester.pumpAndSettle();
 

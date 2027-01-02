@@ -6,7 +6,7 @@ name: ios-unsigned-ipa
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, feat/ios-car]
     tags: ['v*']
 
 permissions:
@@ -66,13 +66,16 @@ jobs:
           ZEEHO_BASIC: ${{ secrets.ZEEHO_BASIC }}
           ZEEHO_H5_APP_ID: ${{ secrets.ZEEHO_H5_APP_ID }}
           ZEEHO_H5_APP_SECRET: ${{ secrets.ZEEHO_H5_APP_SECRET }}
+          # Diagnostic-log upload + iOS update check against the user's N1.
+          EV_LOG_TOKEN: ${{ secrets.EV_LOG_TOKEN }}
         run: |
           flutter build ios --release --no-codesign \
             --dart-define=ZEEHO_APP_ID="$ZEEHO_APP_ID" \
             --dart-define=ZEEHO_APP_SECRET="$ZEEHO_APP_SECRET" \
             --dart-define=ZEEHO_BASIC="$ZEEHO_BASIC" \
             --dart-define=ZEEHO_H5_APP_ID="$ZEEHO_H5_APP_ID" \
-            --dart-define=ZEEHO_H5_APP_SECRET="$ZEEHO_H5_APP_SECRET"
+            --dart-define=ZEEHO_H5_APP_SECRET="$ZEEHO_H5_APP_SECRET" \
+            --dart-define=EV_LOG_TOKEN="$EV_LOG_TOKEN"
 
       - name: Ad-hoc sign and package IPA
         run: |

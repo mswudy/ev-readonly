@@ -13,6 +13,7 @@ import 'car_platform.dart';
 import 'car_settings_page.dart';
 import 'diagnostic_uploader.dart';
 import 'gps_service.dart';
+import 'ios_update_checker.dart';
 import 'trip_computer.dart';
 
 /// Root of the offline car edition (Android and iOS).
@@ -27,6 +28,7 @@ class CarHomePage extends StatefulWidget {
     required this.ble,
     this.isIOS,
     this.appUpdater,
+    this.iosUpdateChecker,
   });
 
   final EvBleController ble;
@@ -36,6 +38,9 @@ class CarHomePage extends StatefulWidget {
 
   /// Optional updater override for tests; production builds create their own.
   final AppUpdater? appUpdater;
+
+  /// Optional iOS update-check override for tests.
+  final IosUpdateChecker? iosUpdateChecker;
 
   @override
   State<CarHomePage> createState() => _CarHomePageState();
@@ -49,6 +54,8 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   late final DiagnosticUploader _diagnosticUploader;
   late final AppUpdater _appUpdater;
   late final bool _ownsAppUpdater;
+  late final IosUpdateChecker _iosUpdateChecker;
+  late final bool _ownsIosUpdateChecker;
   late final TripComputer _trip;
   late final GpsService _gps;
   int? _promptedUpdateVersion;
@@ -71,6 +78,8 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     _diagnosticUploader = DiagnosticUploader(isIOS: _isIOS);
     _appUpdater = widget.appUpdater ?? AppUpdater();
     _ownsAppUpdater = widget.appUpdater == null;
+    _iosUpdateChecker = widget.iosUpdateChecker ?? IosUpdateChecker();
+    _ownsIosUpdateChecker = widget.iosUpdateChecker == null;
     WidgetsBinding.instance.addObserver(this);
     ble.start();
     unawaited(_loadWheelCalibration());
@@ -85,6 +94,10 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
       _appUpdater.addListener(_onUpdaterChanged);
       ble.addListener(_syncKeepAliveFromBle);
       unawaited(_appUpdater.start());
+    } else {
+      // iOS only reads the release metadata on demand; resolving the running
+      // build here makes no network request.
+      unawaited(_iosUpdateChecker.start());
     }
   }
 
@@ -115,6 +128,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     _keepAliveActive = false;
     _appUpdater.removeListener(_onUpdaterChanged);
     if (_ownsAppUpdater) _appUpdater.dispose();
+    if (_isIOS && _ownsIosUpdateChecker) _iosUpdateChecker.dispose();
     _gps.dispose();
     _trip.dispose();
     _wheelCircumferenceMm.dispose();
@@ -275,6 +289,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
               appUpdater: _appUpdater,
               gps: _gps,
               isIOS: _isIOS,
+              iosUpdateChecker: _isIOS ? _iosUpdateChecker : null,
             ),
           ],
         );
