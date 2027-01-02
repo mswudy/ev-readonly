@@ -1359,12 +1359,23 @@ class _TripPage extends StatelessWidget {
     final rangeCard = _TripRangeCard(telemetry: telemetry, trip: trip);
     final gpsCard = _GpsCard(gps: gps, telemetry: telemetry);
     final historyCard = _RideHistoryCard(trip: trip);
+    final backgroundNote = backgroundRecording
+        ? (isIOS
+              ? '开启后台记录：锁屏/切后台会继续记录（系统蓝牙后台；停车 5 分钟无运动自动停，回前台再开始）'
+              : '开启后台记录：锁屏/切后台会继续记录（建议允许通知，以便看到“骑行记录中”）')
+        : (isIOS
+              ? '仅在前台且蓝牙数据新鲜时计入；后台记录关闭时锁屏/切后台会暂停记录'
+              : '仅在前台且蓝牙数据新鲜时计入；切到后台、锁屏会暂停记录');
+    final gpsNote = isIOS && backgroundRecording && gps.enabled
+        ? 'GPS 辅助已开启：后台记录期间锁屏也记录 GPS 样本（仅本机保存，不上传）。'
+        : '';
     final note = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Text(
-        '${backgroundRecording ? (isIOS ? '开启后台记录：锁屏/切后台会继续记录（系统蓝牙后台）；耗电会增加' : '开启后台记录：锁屏/切后台会继续记录（建议允许通知，以便看到“骑行记录中”）') : '仅在前台且蓝牙数据新鲜时计入；切到后台、锁屏会暂停记录'}；'
+        '$backgroundNote；'
         '断连超过 5 秒的时段不计。'
-        '里程由控制器转速与后轮周长换算，载重/胎压/磨损会让实际值有约 ±2–3% 差异。',
+        '里程由控制器转速与后轮周长换算，载重/胎压/磨损会让实际值有约 ±2–3% 差异。'
+        '$gpsNote',
         style: Theme.of(context).textTheme.bodySmall
             ?.copyWith(fontSize: 12, height: 1.35),
       ),

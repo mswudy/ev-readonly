@@ -231,7 +231,7 @@ class CarSettingsPage extends StatelessWidget {
                     title: '后台记录（锁屏/切后台继续）',
                     subtitle: ble.backgroundRecording
                         ? (isIOS
-                              ? '锁屏/切后台继续记录（系统蓝牙后台）；耗电会增加'
+                              ? '锁屏/切后台继续记录（系统蓝牙后台；停车 5 分钟无运动自动停，回前台再开始）；耗电会增加'
                               : '锁屏/切后台继续 BLE 与行程统计；通知栏显示“骑行记录中”，耗电会增加')
                         : '仅在前台记录；锁屏/切后台会暂停 BLE 与行程统计',
                     value: ble.backgroundRecording,
@@ -241,9 +241,13 @@ class CarSettingsPage extends StatelessWidget {
                   SettingsSwitchRow(
                     icon: Icons.my_location_rounded,
                     title: 'GPS 辅助',
-                    subtitle: gps.enabled
-                        ? '${gps.status} · 方向/海拔/速度对照/轮周校准参考 · 仅本机使用'
-                        : '方向/海拔/速度对照/轮周校准参考 · 仅本机使用，不上传',
+                    subtitle: isIOS
+                        ? (gps.enabled
+                              ? '${gps.status} · 方向/海拔/速度对照 · 仅本机使用${gps.backgroundRestricted ? ' · 后台 GPS 受限：需在系统设置把定位权限改为“始终允许”' : (gps.backgroundGpsEnabled ? ' · 后台记录期间锁屏也记录 GPS（仅本机、不上传）' : '')}'
+                              : '方向/海拔/速度对照/轮周校准参考 · 仅本机使用，不上传；后台记录开启时锁屏也记录 GPS（需“始终允许”定位权限）')
+                        : (gps.enabled
+                              ? '${gps.status} · 方向/海拔/速度对照/轮周校准参考 · 仅本机使用'
+                              : '方向/海拔/速度对照/轮周校准参考 · 仅本机使用，不上传'),
                     value: gps.enabled,
                     onChanged: (value) => gps.setEnabled(value),
                   ),

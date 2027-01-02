@@ -1,28 +1,35 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../diagnostics/test_log.dart';
 import 'car_platform.dart';
+import 'gps_sample_store.dart';
 import 'gps_telemetry.dart';
 
-/// Foreground location settings for the car edition.
+/// Location settings for the car edition.
 ///
 /// iOS must use [AppleSettings]; the geolocator default there would be
 /// `allowBackgroundLocationUpdates = true`, which silently asks iOS to keep
-/// the location stream running in the background. Background GPS is a
-/// separate, explicit opt-in that lands with the native background engine, so
-/// this foreground path keeps it off. Android keeps its existing settings.
-LocationSettings gpsLocationSettings({required bool isIOS}) {
+/// the location stream running in the background. Background delivery is only
+/// enabled when [background] is true — that is, when the user has both GPS and
+/// background recording on and has granted the Always permission. In that mode
+/// iOS also shows its background-location indicator. Android keeps its existing
+/// foreground settings.
+LocationSettings gpsLocationSettings({
+  required bool isIOS,
+  bool background = false,
+}) {
   if (isIOS) {
     return AppleSettings(
       accuracy: LocationAccuracy.high,
       distanceFilter: 0,
       pauseLocationUpdatesAutomatically: false,
-      allowBackgroundLocationUpdates: false,
-      showBackgroundLocationIndicator: false,
+      allowBackgroundLocationUpdates: background,
+      showBackgroundLocationIndicator: background,
     );
   }
   return AndroidSettings(
@@ -53,17 +60,31 @@ enum GpsState {
 /// Diagnostics in the test diary deliberately contain only state/accuracy/
 /// speed/altitude — never the raw latitude/longitude.
 class GpsService extends ChangeNotifier {
-  GpsService({bool? initiallyEnabled, bool? isIOS})
-    : _enabledOverride = initiallyEnabled,
-      _isIOSOverride = isIOS;
+  GpsService({
+    bool? initiallyEnabled,
+    bool? isIOS,
+    bool? backgroundRecording,
+    GpsSampleStore? sampleStore,
+  }) : _enabledOverride = initiallyEnabled,
+       _isIOSOverride = isIOS,
+       _backgroundRecording = backgroundRecording ?? false,
+       _sampleStore = sampleStore ?? GpsSampleStore();
 
   static const String _prefsKey = 'ev_gps_enabled';
+  static const MethodChannel _locationPermissionChannel = MethodChannel(
+    'evreadonly/location_permission',
+  );
   static const Duration _staleAfter = Duration(seconds: 5);
   static const Duration _lostAfter = Duration(seconds: 10);
 
   final bool? _enabledOverride;
   final bool? _isIOSOverride;
+  final GpsSampleStore _sampleStore;
   bool get _isIOS => carIsIOS(_isIOSOverride);
+  bool _backgroundRecording;
+  bool _backgroundPaused = false;
+  bool _alwaysPrompted = false;
+  LocationPermission _permission = LocationPermission.unableToDetermine;
   bool _started = false;
   bool _disposed = false;
   bool _enabled = false;
@@ -83,6 +104,20 @@ class GpsService extends ChangeNotifier {
   bool get enabled => _enabled;
   GpsState get state => _state;
   String get status => _status;
+  bool get backgroundRecording => _backgroundRecording;
+
+  /// True while iOS may deliver location updates in the background: only when
+  /// the user has GPS and background recording on and the recording has not
+  /// been auto-stopped for idling.
+  bool get backgroundGpsEnabled =>
+      _isIOS && _backgroundRecording && !_backgroundPaused;
+
+  /// Background GPS is wanted but iOS only granted "While Using". The stream
+  /// keeps serving the foreground UI; the settings page shows the restriction.
+  bool get backgroundRestricted =>
+      backgroundGpsEnabled &&
+      _enabled &&
+      _permission == LocationPermission.whileInUse;
 
   /// True only when the last fix is recent enough to be displayed as live.
   bool get active =>
@@ -157,8 +192,57 @@ class GpsService extends ChangeNotifier {
     if (value) {
       await _startListening();
     } else {
+      _backgroundPaused = false;
       await _stopListening();
     }
+  }
+
+  /// iOS only: the user toggled "background recording". Restart the location
+  /// stream when the GPS is already on so the new background setting applies.
+  Future<void> setBackgroundRecording(bool value) async {
+    if (_disposed || !_isIOS || _backgroundRecording == value) return;
+    _backgroundRecording = value;
+    if (!value) {
+      _backgroundPaused = false;
+    } else if (_enabled) {
+      // Allow the Always upgrade prompt again if it was declined before.
+      _alwaysPrompted = false;
+    }
+    if (_enabled && _started) await _restartListening();
+    _notify();
+  }
+
+  /// iOS only: idle-stop ended background recording. Stop the location stream
+  /// (and its background wake-ups) until the app returns to the foreground.
+  Future<void> pauseForIdle() async {
+    if (_disposed || !_isIOS || !_enabled || _backgroundPaused) return;
+    _backgroundPaused = true;
+    _stopHealthTimer();
+    await _subscription?.cancel();
+    _subscription = null;
+    if (_disposed) return;
+    _setState(GpsState.off, '后台记录已停，GPS 暂停');
+  }
+
+  /// iOS only: the app came back to the foreground after an idle stop.
+  Future<void> resumeAfterIdle() async {
+    if (_disposed || !_isIOS || !_enabled || !_backgroundPaused) return;
+    _backgroundPaused = false;
+    await _startListening();
+  }
+
+  /// Re-reads the system permission so an answered "Always" prompt (or a change
+  /// made in Settings) is reflected without restarting the stream.
+  Future<void> refreshPermission() async {
+    if (_disposed || !_isIOS || !_enabled) return;
+    try {
+      final permission = await Geolocator.checkPermission();
+      if (_disposed || !_enabled) return;
+      if (permission != _permission) {
+        _permission = permission;
+        _notify();
+      }
+    } catch (_) {}
   }
 
   /// Re-tries after the user returns from system settings or turns location on.
@@ -182,6 +266,7 @@ class GpsService extends ChangeNotifier {
 
   Future<void> _startListening() async {
     if (_disposed || !_enabled) return;
+    if (_backgroundPaused) return;
     _stopHealthTimer();
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
@@ -195,6 +280,7 @@ class GpsService extends ChangeNotifier {
         permission = await Geolocator.requestPermission();
       }
       if (_disposed || !_enabled) return;
+      _permission = permission;
       if (permission == LocationPermission.deniedForever) {
         _setState(GpsState.permissionDeniedForever, '定位权限被永久拒绝，请到系统设置开启');
         return;
@@ -203,15 +289,30 @@ class GpsService extends ChangeNotifier {
         _setState(GpsState.permissionDenied, '需要定位权限');
         return;
       }
+      if (!_isIOS) _permission = LocationPermission.unableToDetermine;
+      if (_isIOS &&
+          _backgroundRecording &&
+          permission == LocationPermission.whileInUse &&
+          !_alwaysPrompted) {
+        // geolocator only ever asks for When In Use; ask iOS natively for the
+        // Always upgrade. The stream already starts with background delivery
+        // enabled, so once the user answers, updates begin flowing in the
+        // background and the health timer picks up the new permission.
+        _alwaysPrompted = true;
+        unawaited(_requestAlwaysAuthorization());
+      }
       await _subscription?.cancel();
       _waitingSeconds = 0;
       _lastFixLogAt = null;
       _setState(GpsState.waiting, '等待 GPS 定位…');
       _subscription =
           Geolocator.getPositionStream(
-            locationSettings: gpsLocationSettings(isIOS: _isIOS),
+            locationSettings: gpsLocationSettings(
+              isIOS: _isIOS,
+              background: backgroundGpsEnabled,
+            ),
           ).listen(
-            _onPosition,
+            handlePosition,
             onError: (Object error) {
               if (_disposed || !_enabled) return;
               _log('定位流错误：${error.runtimeType}');
@@ -228,7 +329,27 @@ class GpsService extends ChangeNotifier {
     }
   }
 
-  void _onPosition(Position position) {
+  Future<void> _requestAlwaysAuthorization() async {
+    try {
+      await _locationPermissionChannel.invokeMethod<void>('requestAlways');
+    } catch (_) {
+      // Older builds / tests without the native channel: the settings page
+      // still shows that background GPS needs "Always".
+    }
+  }
+
+  Future<void> _restartListening() async {
+    _stopHealthTimer();
+    await _subscription?.cancel();
+    _subscription = null;
+    if (_disposed || !_enabled || _backgroundPaused) return;
+    await _startListening();
+  }
+
+  /// Processes one location fix. The stream calls it; exposed (visible for
+  /// testing) so tests can feed synthetic fixes without the geolocator plugin.
+  @visibleForTesting
+  void handlePosition(Position position) {
     if (_disposed || !_enabled) return;
     _fixAt = DateTime.now();
     _accuracyM = position.accuracy.isFinite && position.accuracy > 0
@@ -249,6 +370,12 @@ class GpsService extends ChangeNotifier {
         ? position.altitude
         : null;
     _fixCount++;
+    if (_isIOS && _backgroundRecording && !_backgroundPaused) {
+      // Local-only sample (time, lat/lon, speed, heading, altitude, accuracy).
+      // It is never uploaded and never written into TestLog; a storage failure
+      // is ignored so the live GPS display is unaffected.
+      unawaited(_sampleStore.append(GpsSample.fromPosition(position)));
+    }
     if (_state != GpsState.active) {
       _setState(GpsState.active, 'GPS 已定位');
     } else {
@@ -271,6 +398,12 @@ class GpsService extends ChangeNotifier {
     _stopHealthTimer();
     _healthTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (_disposed || !_enabled) return;
+      if (_isIOS &&
+          _backgroundRecording &&
+          !_backgroundPaused &&
+          _permission == LocationPermission.whileInUse) {
+        unawaited(refreshPermission());
+      }
       if (_state == GpsState.active) {
         final fix = _fixAt;
         if (fix != null && DateTime.now().difference(fix) > _lostAfter) {

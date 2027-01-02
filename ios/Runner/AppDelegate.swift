@@ -1,4 +1,5 @@
 import CoreBluetooth
+import CoreLocation
 import Flutter
 import Foundation
 import UIKit
@@ -6,6 +7,19 @@ import workmanager_apple
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private var alwaysLocationManager: CLLocationManager?
+
+  /// geolocator only requests When In Use (it prefers the WhenInUse usage
+  /// description); the car edition needs the Always upgrade when background
+  /// recording and GPS are both on. iOS shows the prompt; Dart re-reads the
+  /// real authorization status afterwards, so this only triggers the request.
+  private func requestAlwaysLocationAuthorization() {
+    if alwaysLocationManager == nil {
+      alwaysLocationManager = CLLocationManager()
+    }
+    alwaysLocationManager?.requestAlwaysAuthorization()
+  }
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -55,6 +69,19 @@ import workmanager_apple
     )
     rideCapture.setMethodCallHandler { call, result in
       RideCaptureSpike.shared.handle(call, result: result)
+    }
+    // Always-authorization upgrade for background GPS (see above).
+    let locationPermission = FlutterMethodChannel(
+      name: "evreadonly/location_permission",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    locationPermission.setMethodCallHandler { [weak self] call, result in
+      if call.method == "requestAlways" {
+        self?.requestAlwaysLocationAuthorization()
+        result(nil)
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
     }
   }
 }

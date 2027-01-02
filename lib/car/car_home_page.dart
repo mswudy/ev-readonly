@@ -13,6 +13,7 @@ import 'car_platform.dart';
 import 'car_settings_page.dart';
 import 'diagnostic_uploader.dart';
 import 'gps_service.dart';
+import 'ios_idle_stop.dart';
 import 'ios_update_checker.dart';
 import 'trip_computer.dart';
 
@@ -29,6 +30,7 @@ class CarHomePage extends StatefulWidget {
     this.isIOS,
     this.appUpdater,
     this.iosUpdateChecker,
+    this.idleStopAfter = const Duration(minutes: 5),
   });
 
   final EvBleController ble;
@@ -41,6 +43,9 @@ class CarHomePage extends StatefulWidget {
 
   /// Optional iOS update-check override for tests.
   final IosUpdateChecker? iosUpdateChecker;
+
+  /// iOS only: stop background recording after this long without motion.
+  final Duration idleStopAfter;
 
   @override
   State<CarHomePage> createState() => _CarHomePageState();
@@ -58,6 +63,10 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
   late final bool _ownsIosUpdateChecker;
   late final TripComputer _trip;
   late final GpsService _gps;
+  late final IosIdleStop _iosIdleStop;
+  DateTime? _lastIdleReadingAt;
+  bool _idleStopped = false;
+  bool _appInBackgroundNow = false;
   int? _promptedUpdateVersion;
   bool _wasBackgrounded = false;
   bool? _lastLoggedLandscape;
@@ -74,7 +83,14 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     super.initState();
     _wheelCircumferenceMm = ValueNotifier<int>(kCarDefaultWheelCircumferenceMm);
     _trip = TripComputer(ble: ble, wheelCircumferenceMm: _wheelCircumferenceMm);
-    _gps = GpsService(isIOS: _isIOS);
+    _gps = GpsService(
+      isIOS: _isIOS,
+      backgroundRecording: _isIOS ? ble.backgroundRecording : null,
+    );
+    _iosIdleStop = IosIdleStop(
+      idleAfter: widget.idleStopAfter,
+      onStop: _onIosIdleStop,
+    );
     _diagnosticUploader = DiagnosticUploader(isIOS: _isIOS);
     _appUpdater = widget.appUpdater ?? AppUpdater();
     _ownsAppUpdater = widget.appUpdater == null;
@@ -98,6 +114,7 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
       // iOS only reads the release metadata on demand; resolving the running
       // build here makes no network request.
       unawaited(_iosUpdateChecker.start());
+      ble.addListener(_onIosBleForIdle);
     }
   }
 
@@ -124,7 +141,10 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     if (!_isIOS) {
       ble.removeListener(_syncKeepAliveFromBle);
       unawaited(RideKeepAlive.stop());
+    } else {
+      ble.removeListener(_onIosBleForIdle);
     }
+    _iosIdleStop.dispose();
     _keepAliveActive = false;
     _appUpdater.removeListener(_onUpdaterChanged);
     if (_ownsAppUpdater) _appUpdater.dispose();
@@ -142,9 +162,32 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _wasBackgrounded = true;
+      if (_isIOS) {
+        _appInBackgroundNow = true;
+        _iosIdleStop.update(
+          recordingActive: _iosRecordingActive,
+          inBackground: true,
+        );
+      }
     } else if (state == AppLifecycleState.resumed && _isIOS) {
       _wasBackgrounded = false;
+      _appInBackgroundNow = false;
       // iOS has no APK updater and no Android foreground service to verify.
+      if (_idleStopped) {
+        // 5-minute idle stop: recording only restarts when the user is back in
+        // the app (iOS cannot reliably wake us from a motion sensor).
+        _idleStopped = false;
+        _iosIdleStop.resume();
+        unawaited(_gps.resumeAfterIdle());
+        TestLog.instance.add('lifecycle', 'App 回到前台，重新开始后台记录');
+        unawaited(ble.connectSelected());
+      } else {
+        _iosIdleStop.update(
+          recordingActive: _iosRecordingActive,
+          inBackground: false,
+        );
+        unawaited(_gps.refreshPermission());
+      }
     } else if (state == AppLifecycleState.resumed && _wasBackgrounded) {
       _wasBackgrounded = false;
       // Only a real background→foreground transition checks for updates.
@@ -163,6 +206,46 @@ class _CarHomePageState extends State<CarHomePage> with WidgetsBindingObserver {
       !_isIOS &&
       ble.backgroundRecording &&
       (ble.bmsWanted || ble.controllerWanted);
+
+  /// iOS background capture demand: the switch is on and a link is wanted.
+  bool get _iosRecordingActive =>
+      _isIOS &&
+      ble.backgroundRecording &&
+      (ble.bmsWanted || ble.controllerWanted);
+
+  /// Feeds the iOS idle-stop guard and GPS background flag from BLE events.
+  void _onIosBleForIdle() {
+    if (!_isIOS) return;
+    final reading = ble.controllerReading;
+    if (reading != null && reading.updatedAt != _lastIdleReadingAt) {
+      _lastIdleReadingAt = reading.updatedAt;
+      final speed = carSpeedKmh(
+        rpm: reading.rpm,
+        wheelCircumferenceMm: _wheelCircumferenceMm.value,
+      );
+      if (speed != null && speed > 1.0) _iosIdleStop.motion();
+    }
+    final gpsSpeed = _gps.speedKmh;
+    if (gpsSpeed != null && gpsSpeed > 3.0) _iosIdleStop.motion();
+    if (ble.backgroundRecording != _gps.backgroundRecording) {
+      unawaited(_gps.setBackgroundRecording(ble.backgroundRecording));
+    }
+    _iosIdleStop.update(
+      recordingActive: _iosRecordingActive,
+      inBackground: _appInBackgroundNow,
+    );
+  }
+
+  /// iOS: 5 minutes without motion while backgrounded — stop the BLE capture
+  /// (and background GPS) so the app can be suspended. The foreground resume
+  /// handler reconnects and restarts recording.
+  void _onIosIdleStop() {
+    if (!_isIOS || _idleStopped) return;
+    _idleStopped = true;
+    TestLog.instance.add('lifecycle', '后台记录：停车 5 分钟无运动，已自动停止（回到前台后重新开始）');
+    unawaited(_gps.pauseForIdle());
+    unawaited(ble.disconnect());
+  }
 
   void _syncKeepAliveFromBle() {
     if (_isIOS) return;

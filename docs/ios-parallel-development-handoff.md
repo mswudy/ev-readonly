@@ -279,7 +279,9 @@ Android 布局/内容以 `docs/superpowers/specs/2027-01-01-aio5-aio6-inspired-d
 
 ### 6.2 iOS 后台采集（最大风险，原生 CoreBluetooth）
 
-**为什么不能照搬 Android**：iOS 没有前台服务；`bluetooth-central` 只在 CoreBluetooth 回调到来时把被挂起的 App 唤醒（约 10 s 处理时间），**计时器不会唤醒挂起的 App**。我们的两条链路都是“请求→应答”：BMS 写 FC03 才有回包、控制器写 0x22 才有 0x22。所以稳定态必须由**回调接续请求**（事件链），不能用 Dart 1 s Timer 或原生计时器驱动。仓库里已有可直接抄/验证的 `RideCaptureSpike`（`chain` 模式）与旧设计 §5 的完整规则。
+> **2027-01-02 实测后修订（以 `docs/ios-car-background-recording.md` 为准）**：真机 0.9.2+37 的锁屏 22 分钟测试表明，**连接中**的锁屏记录用现有 Dart + FlutterBluePlus（`bluetooth-central` + 后台记录开关，持续轮询产生 BLE 事件）即可连续记录（彦阳 368 条读数全程在线；控制器 605 条读数，静置时约每 4 分钟自断一次并在 2.2–6.1 秒内自动重连）；**没有活跃连接时 iOS 仍会挂起 App**（实测 46 分钟/10 分钟无日志，后台重连不可靠，要回前台）。因此**不再实现下面的原生事件链引擎**，也不跑旧探针 `RideCaptureSpike`（timer/chain 对照未执行，如实记录）；按该文档已实现 Dart 版 **5 分钟无运动自动停**（仅后台，停后回前台再开始，无最长时长上限）与 **后台 GPS**（Always 升级 + `location` 后台模式 + `AppleSettings` 后台开关 + 本地 JSONL 样本，不上传/不进 TestLog）。本节以下原生设计仅作历史参考。
+
+**为什么不能照搬 Android**：iOS 没有前台服务；`bluetooth-central` 只在 CoreBluetooth 回调到来时把被挂起的 App 唤醒（约 10 s 处理时间），**计时器不会唤醒挂起的 App**。我们的两条链路都是"请求→应答"：BMS 写 FC03 才有回包、控制器写 0x22 才有 0x22。所以稳定态必须由**回调接续请求**（事件链），不能用 Dart 1 s Timer 或原生计时器驱动。仓库里已有可直接抄/验证的 `RideCaptureSpike`（`chain` 模式）与旧设计 §5 的完整规则。
 
 **开工前验证（优先，尚未做）**
 - 用户确认探针还没跑。**先跑探针再写正式引擎**：
@@ -318,6 +320,8 @@ Android 布局/内容以 `docs/superpowers/specs/2027-01-01-aio5-aio6-inspired-d
 - 见 §3.4 与 §6.2-6；`Info.plist` 加 `NSLocationWhenInUseUsageDescription`、`NSLocationAlwaysAndWhenInUseUsageDescription`，`UIBackgroundModes` 加 `location`；不把坐标写进 TestLog/上传；后台 GPS 只在“GPS 开关开 + 后台记录开”时进行；被拒 Always 时明确提示后台 GPS 受限。
 - 前台用 geolocator `AppleSettings`/`LocationSettings`；后台由原生 `CLLocationManager` 接管（或由原生引擎持有），回前台交还；权限申请按 iOS 流程（先 When In Use，再升级 Always）；`showsBackgroundLocationIndicator = true` 让用户知道正在使用定位。
 - 外接/轨迹历史/导出等不在本轮；Android 当前仅前台 GPS（§9 待办）。
+
+> **2027-01-02 修订**：后台 GPS 已用 Dart geolocator + `location` 后台模式实现（`AppleSettings(allowBackgroundLocationUpdates: true, showBackgroundLocationIndicator: true)`；Always 升级由原生通道 `evreadonly/location_permission` 触发；样本写 `Documents/gps-samples/*.jsonl`，不进 TestLog/不上传），不再需要原生 `CLLocationManager` 接管；详见 `docs/ios-car-background-recording.md` §3.2。
 
 ### 6.5 诊断上传（iOS）
 
@@ -379,7 +383,7 @@ Android 布局/内容以 `docs/superpowers/specs/2027-01-01-aio5-aio6-inspired-d
 |---|---|---|
 | M0 起步 | 从 `feat/android-port` 切 `feat/ios-car`；iOS 默认入口改 `CarApp`（纯车机版；不初始化云端）；平台门控（`RideKeepAlive`/`AppUpdater`/`GpsService` 安全降级）；iOS 能构建出四页车机界面 | iOS 构建成功；主机 414 测试仍绿；车机 Shell 在 iOS 真机可打开、BLE 可连（前台）；无 Android 通道/文案报错 |
 | M1 前台对齐 | 四页/设置/关于 UI 在 iPhone 竖/横/1.3× 正常；行程/记录/轮周/告警/续航；BLE 连接/自动连接/断开；`TestLog` | 与 Android 前台功能一致；新增 iOS 布局/逻辑测试；真机骑行一小段有记录 |
-| M2 后台（高风险，**先探针**） | **先跑/确认 `RideCaptureSpike`（尚未跑）**；正式原生引擎 + pre-arm/事件链/日志/回放；5 分钟无运动自动停（CoreMotion 可选辅助，无时长上限）；`TripComputer` 样本回放；FBP 门控；后台 GPS 原生定位 + 本地保存 | 锁屏 10–15 分钟真机有连续 raw 帧；回前台/重启回放后行程正确、缺口如实；5 分钟无运动自动停/回前台恢复正确；后台 GPS 样本有该时段数据（Always 权限）；失败则按用户选择兜底并如实说明 |
+| M2 后台（**已按实测改走 Dart/FBP，见 `docs/ios-car-background-recording.md`**） | 锁屏 22 分钟实测（0.9.2+37）通过：连接中 Dart/FBP 记录持续；实现 5 分钟无运动自动停（`IosIdleStop`）、后台 GPS（Always 升级 + `location` 后台模式 + 本地 JSONL 样本、不进 TestLog/不上传）、iOS 文案修复（0.9.2+39） | 真机复核 0.9.2+39：锁屏窗口内有 GPS 样本、5 分钟自动停/回前台恢复、骑行中不自动停；原生引擎不做；控制器静置掉线（2–6 秒自动重连）如实记录 |
 | M3 GPS + 上传 + CI | GPS Always 权限流程/Info.plist/后台模式；device=`ios-car`；CI 注入 `EV_LOG_TOKEN`；iOS 车机构建 workflow（默认车机入口）；unsigned IPA/SideStore | 室外前台/后台 GPS 可用；N1 能收到 iOS 日志；CI 产出车机 IPA；0 token/坐标泄露 |
 | M4 收尾 | 文案平台化、关于/README/DESIGN 车机版说明、截图、真机清单、版本/分发决定 | analyze/test 全绿；真机验收清单通过；文档/发布记录齐全 |
 

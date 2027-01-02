@@ -282,10 +282,17 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     if (!_foreground || _appInBackground) return;
     _appInBackground = true;
     if (_backgroundRecording && (_bmsWanted || _controllerWanted)) {
-      // The Android foreground service keeps this process alive; keep the
-      // link loops, timers and energy integration running instead of tearing
-      // the BLE links down.
-      _log('lifecycle', 'App 进入后台，后台记录中（前台服务保活）');
+      // Keep the link loops, timers and energy integration running instead of
+      // tearing the BLE links down. Android relies on its foreground service;
+      // iOS relies on the bluetooth-central background mode and the constant
+      // BLE traffic of these loops (a locked-screen test on 0.9.2+37 kept
+      // recording for 22 minutes while connected).
+      _log(
+        'lifecycle',
+        Platform.isIOS
+            ? 'App 进入后台，后台记录中（系统蓝牙后台，尽力而为）'
+            : 'App 进入后台，后台记录中（前台服务保活）',
+      );
       return;
     }
     _foreground = false;
