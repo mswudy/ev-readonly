@@ -3,14 +3,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:evreadonly/car/trip_computer.dart';
+import 'package:evreadonly/diagnostics/test_log.dart';
 
 import 'fake_car_ble.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    await TestLog.instance.clear();
   });
 
   test(
@@ -425,6 +427,7 @@ void main() {
       expect(trip.rideRecords, isEmpty);
       trip.dispose();
       await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(TestLog.instance.allText, contains('保存骑行：1.40 km'));
 
       final second = TripComputer(
         ble: ble,
@@ -440,6 +443,7 @@ void main() {
       expect(second.rideRecords, hasLength(1));
       expect(second.rideRecords.single.distanceKm, closeTo(1.402, 0.01));
       expect(second.todayDistanceKm, closeTo(1.402, 0.01));
+      expect(TestLog.instance.allText, contains('行程开始：今日 1.40 km'));
     },
   );
 
@@ -527,6 +531,7 @@ void main() {
       expect(reopened.rideRecords, hasLength(1));
       expect(reopened.rideRecords.single.distanceKm, closeTo(0.701, 0.01));
       expect(reopened.rideRecords.single.movingMs, 30000);
+      expect(TestLog.instance.allText, contains('恢复上次未结算的骑行'));
       expect(prefs.getString('ev_ride_in_progress'), isNull);
       expect(prefs.getString('ev_ride_records'), contains('distanceKm'));
     },

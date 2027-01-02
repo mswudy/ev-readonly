@@ -75,6 +75,22 @@ void main() {
     expect(source, contains('App 回到前台，后台记录保持连接'));
   });
 
+  test('weak-link diagnostics report RSSI and advertisement presence', () {
+    final source = File('lib/ble/ev_ble_controller.dart').readAsStringSync();
+    // Controller RSSI (initial + periodic) so its link margin can be compared
+    // with the BMS after a ride; never awaited inside the 3 s first-frame
+    // window.
+    expect(
+      source,
+      contains("_logConnectedRssi(device, 'controller', label: '连接 RSSI')"),
+    );
+    expect(source, contains("unawaited(_logConnectedRssi(device, 'bms'))"));
+    // A throttled scan while reconnection keeps failing tells whether the
+    // device is advertising at all.
+    expect(source, contains('_probeAdvertisementsIfDue'));
+    expect(source, contains('广播探测：彦阳'));
+  });
+
   test('BLE controller has a launch auto-connect path', () {
     final source = File('lib/ble/ev_ble_controller.dart').readAsStringSync();
     expect(source, contains('自动连接已选设备（App 启动）'));

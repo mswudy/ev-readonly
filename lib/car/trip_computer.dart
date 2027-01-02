@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ble/ev_ble_controller.dart';
+import '../diagnostics/test_log.dart';
 import 'car_metrics.dart';
 import 'car_telemetry.dart';
 
@@ -282,6 +283,11 @@ class TripComputer extends ChangeNotifier {
             while (_records.length > _maxRideRecords) {
               _records.removeLast();
             }
+            _log(
+              'trip',
+              '恢复上次未结算的骑行：${recovered.distanceKm.toStringAsFixed(2)} km，'
+                  '${carDurationText(Duration(milliseconds: recovered.movingMs))}',
+            );
           }
         } catch (_) {
           // Ignore a corrupt snapshot; it was only a best-effort recovery.
@@ -298,6 +304,11 @@ class TripComputer extends ChangeNotifier {
     if (_disposed) return;
     _lastTickAt = _clock();
     _notify();
+    _log(
+      'trip',
+      '行程开始：今日 ${_todayDistanceKm.toStringAsFixed(2)} km / '
+          '${_todayEnergyWh.round()} Wh，历史 ${_records.length} 条',
+    );
     if (_enableAutoTick) {
       _timer = Timer.periodic(const Duration(seconds: 1), (_) => tick());
     }
@@ -402,20 +413,26 @@ class TripComputer extends ChangeNotifier {
         _rideDistanceKm >= _minRideKm &&
         _rideMovingMs >= _minRideMovingMs;
     if (qualifies) {
-      _records.insert(
-        0,
-        RideRecord(
-          startedAt: startedAt,
-          endedAt: endAt.isAfter(startedAt) ? endAt : startedAt,
-          distanceKm: _rideDistanceKm,
-          movingMs: _rideMovingMs,
-          maxSpeedKmh: _rideMaxSpeedKmh,
-          energyWh: _rideEnergyWh,
-        ),
+      final record = RideRecord(
+        startedAt: startedAt,
+        endedAt: endAt.isAfter(startedAt) ? endAt : startedAt,
+        distanceKm: _rideDistanceKm,
+        movingMs: _rideMovingMs,
+        maxSpeedKmh: _rideMaxSpeedKmh,
+        energyWh: _rideEnergyWh,
       );
+      _records.insert(0, record);
       while (_records.length > _maxRideRecords) {
         _records.removeLast();
       }
+      _log(
+        'trip',
+        '保存骑行：${record.distanceKm.toStringAsFixed(2)} km，'
+            '${carDurationText(Duration(milliseconds: record.movingMs))}，'
+            '平均 ${record.avgSpeedKmh?.round() ?? '--'} km/h，'
+            '最高 ${record.maxSpeedKmh.round()} km/h，'
+            '电耗 ${record.whPerKm?.toStringAsFixed(1) ?? '--'} Wh/km',
+      );
       unawaited(_persist());
     }
     _clearActiveRide();
@@ -495,6 +512,7 @@ class TripComputer extends ChangeNotifier {
     if (_disposed) return;
     final now = _clock();
     _finishRide(endAt: _rideLastMovingAt ?? now);
+    _log('trip', '重置本次行程（今日累计保留）');
     _sessionStart = now;
     _sessionDistanceKm = 0;
     _sessionMovingMs = 0;
@@ -510,6 +528,7 @@ class TripComputer extends ChangeNotifier {
     if (_disposed) return;
     final now = _clock();
     _finishRide(endAt: _rideLastMovingAt ?? now);
+    _log('trip', '重置今日累计与本次行程');
     _dayKey = _dayKeyFor(now);
     _todayDistanceKm = 0;
     _todayMovingMs = 0;
@@ -563,6 +582,12 @@ class TripComputer extends ChangeNotifier {
     }
   }
 
+  void _log(String category, String message) {
+    try {
+      TestLog.instance.add(category, message);
+    } catch (_) {}
+  }
+
   void _notify() {
     if (!_disposed) notifyListeners();
   }
@@ -572,6 +597,7 @@ class TripComputer extends ChangeNotifier {
     if (_disposed) return;
     _records.clear();
     await _persist();
+    _log('trip', '清空骑行记录');
     _notify();
   }
 

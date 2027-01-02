@@ -142,6 +142,9 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   StreamSubscription<List<int>>? _controllerNotifySub;
   final LingboFrameAssembler _lingboAssembler = LingboFrameAssembler();
   DateTime? _controllerLastFrameAt;
+  bool _rssiReadInFlight = false;
+  bool _radioProbeInFlight = false;
+  DateTime? _lastRadioProbeAt;
 
   // Test-diary throttling / de-duplication state.
   DateTime _bmsLastLogAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -735,6 +738,9 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (!_canRunBms(session)) break;
       attempt++;
+      if (attempt >= 4 && attempt % 4 == 0 && _canRunBms(session)) {
+        await _probeAdvertisementsIfDue();
+      }
       // After a supervision-timeout drop the BMS/phone GATT stack usually
       // rejects immediate retries with 133. Give it a slightly longer cool-off
       // than the controller link (3/6/12/15 s instead of 1/2/4/8/15 s).
@@ -877,8 +883,9 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
           }
           if (now.difference(lastRssiLogAt) >= const Duration(seconds: 60)) {
             lastRssiLogAt = now;
-            final rssi = await _readConnectedRssi(device);
-            _log('bms', '连接中 RSSI=${rssi ?? '--'} dBm');
+            // Never block the 1 Hz polling on a diagnostics read: on a weak
+            // link readRssi can take its full 5 s timeout.
+            unawaited(_logConnectedRssi(device, 'bms'));
           }
         }
         final basic = await _bmsQuery(write, 0x0001, 79, 158, session);
@@ -1027,6 +1034,85 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _logConnectedRssi(
+    BluetoothDevice device,
+    String category, {
+    String label = '连接中 RSSI',
+  }) async {
+    if (_rssiReadInFlight || _disposed) return;
+    _rssiReadInFlight = true;
+    try {
+      final rssi = await _readConnectedRssi(device);
+      if (_disposed) return;
+      _log(category, '$label=${rssi ?? '--'} dBm');
+    } finally {
+      _rssiReadInFlight = false;
+    }
+  }
+
+  /// Diagnostic only: when a link keeps failing, briefly listen for the
+  /// selected devices' advertisements. Seeing the device (and at what RSSI)
+  /// separates "peripheral not advertising / out of range" from "advertising
+  /// but GATT connect rejects". Throttled so it never turns into a scan loop,
+  /// and skipped while the user is scanning from the settings page.
+  Future<void> _probeAdvertisementsIfDue() async {
+    if (_disposed || _radioProbeInFlight || _isScanning || _scanSub != null) {
+      return;
+    }
+    final now = DateTime.now();
+    final last = _lastRadioProbeAt;
+    if (last != null && now.difference(last) < const Duration(seconds: 150)) {
+      return;
+    }
+    final ids = <String>[
+      if (_bmsId != null && _bmsWanted) _bmsId!,
+      if (_controllerId != null && _controllerWanted) _controllerId!,
+    ];
+    if (ids.isEmpty) return;
+    _lastRadioProbeAt = now;
+    _radioProbeInFlight = true;
+    StreamSubscription<List<ScanResult>>? sub;
+    try {
+      final found = <String, int>{};
+      sub = FlutterBluePlus.onScanResults.listen((results) {
+        for (final r in results) {
+          final id = r.device.remoteId.str;
+          if (ids.contains(id) && !found.containsKey(id)) {
+            found[id] = r.rssi;
+          }
+        }
+      });
+      await FlutterBluePlus.startScan(
+        withRemoteIds: ids,
+        timeout: const Duration(seconds: 4),
+        androidUsesFineLocation: false,
+      );
+      await Future<void>.delayed(const Duration(seconds: 5));
+      if (_disposed) return;
+      String describe(String? id) {
+        if (id == null) return '未选择';
+        final rssi = found[id];
+        return rssi == null ? '未发现广播' : '广播 RSSI=$rssi dBm';
+      }
+
+      _log(
+        'ble',
+        '广播探测：彦阳 ${describe(_bmsWanted ? _bmsId : null)}；'
+            '控制器 ${describe(_controllerWanted ? _controllerId : null)}',
+      );
+    } catch (e) {
+      if (!_disposed) _log('ble', '广播探测失败：${_friendlyError(e)}');
+    } finally {
+      await sub?.cancel();
+      if (!_isScanning) {
+        try {
+          await FlutterBluePlus.stopScan();
+        } catch (_) {}
+      }
+      _radioProbeInFlight = false;
+    }
+  }
+
   void _onBmsNotification(List<int> value, int session) {
     // A late notification from a previous connection/subscription must never
     // touch the assembler or complete a pending query of the current session.
@@ -1118,6 +1204,9 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (!_canRunController(session)) break;
       attempt++;
+      if (attempt >= 4 && attempt % 4 == 0 && _canRunController(session)) {
+        await _probeAdvertisementsIfDue();
+      }
       final delaySeconds = math.min(15, 1 << math.min(attempt - 1, 4));
       await Future<void>.delayed(Duration(seconds: delaySeconds));
     }
@@ -1185,14 +1274,22 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       _log('controller', '已订阅 FFF1 通知，开始请求实时数据');
       _controllerPhase = LinkPhase.connected;
       _notify();
+      // Diagnostics only, never awaited here: the first 3 s window is for
+      // real telemetry, so a slow readRssi must not cause a false data timeout.
+      unawaited(_logConnectedRssi(device, 'controller', label: '连接 RSSI'));
 
       await _lingboWrite(tx, LingboProtocol.readMotorCoefficientsRequest);
       await Future<void>.delayed(const Duration(milliseconds: 120));
 
       final firstDeadline = DateTime.now().add(const Duration(seconds: 3));
+      var lastRssiAt = DateTime.now();
       while (_canRunController(session) && device.isConnected) {
         await _lingboWrite(tx, LingboProtocol.readRealtimeRequest);
         final now = DateTime.now();
+        if (now.difference(lastRssiAt) >= const Duration(seconds: 60)) {
+          lastRssiAt = now;
+          unawaited(_logConnectedRssi(device, 'controller'));
+        }
         if (_controllerLastFrameAt == null) {
           if (now.isAfter(firstDeadline)) {
             throw StateError('未收到凌博数据：请确认 6 位密码正确且加密连接已启用');
