@@ -742,6 +742,14 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         attempt = 0;
       } catch (e) {
         if (!_isCurrentBms(session)) break;
+        // A link that was actually up and delivering readings and later
+        // dropped (e.g. GATT 133 on a weak BMS signal) is not a failed
+        // connect attempt: restart the backoff so the next retry uses the
+        // shortest delay instead of inheriting 15 s from earlier connect
+        // failures. Observed 21:38 on 2027-01-02: after 26 earlier failures a
+        // drop of a working link waited 15 s before even reconnecting.
+        final wasActive = _bmsPhase == LinkPhase.active;
+        if (wasActive) attempt = 0;
         _bmsReading = null;
         _bmsPhase = LinkPhase.error;
         _bmsError = _bmsFriendlyError(e);
@@ -759,7 +767,11 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       // After a supervision-timeout drop the BMS/phone GATT stack usually
       // rejects immediate retries with 133. Give it a slightly longer cool-off
       // than the controller link (3/6/12/15 s instead of 1/2/4/8/15 s).
-      final delaySeconds = math.min(15, 3 << math.min(attempt - 1, 3));
+      final delaySeconds = reconnectDelaySeconds(
+        attempt,
+        baseSeconds: 3,
+        maxShift: 3,
+      );
       await Future<void>.delayed(Duration(seconds: delaySeconds));
     }
     if (_isCurrentBms(session) && _bmsPhase != LinkPhase.error) {
@@ -786,6 +798,24 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
   }) {
     if (disposed || !foreground || !wanted) return false;
     return session == currentSession;
+  }
+
+  /// Exponential reconnect backoff for consecutive *connect* failures.
+  ///
+  /// [attempt] is the 1-based consecutive-failure count. The delay is
+  /// `baseSeconds << min(attempt - 1, maxShift)`, capped at 15 s. A link that
+  /// was active and later dropped restarts at attempt 1, so it retries at the
+  /// shortest delay; repeated connect failures still escalate.
+  @visibleForTesting
+  static int reconnectDelaySeconds(
+    int attempt, {
+    required int baseSeconds,
+    required int maxShift,
+    int maxSeconds = 15,
+  }) {
+    final shift = (attempt - 1).clamp(0, maxShift);
+    final delay = baseSeconds << shift;
+    return delay > maxSeconds ? maxSeconds : delay;
   }
 
   bool _canRunBms(int session) => canRunLink(
@@ -1166,6 +1196,10 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
         attempt = 0;
       } catch (e) {
         if (!_isCurrentController(session)) break;
+        // Same as the BMS link: a drop of an active controller session should
+        // retry at the shortest delay instead of a 15 s connect-failure delay.
+        final wasActive = _controllerPhase == LinkPhase.active;
+        if (wasActive) attempt = 0;
         _controllerReading = null;
         _controllerPhase = LinkPhase.error;
         final friendly = _controllerFriendlyError(e);
@@ -1181,7 +1215,11 @@ class EvBleController extends ChangeNotifier with WidgetsBindingObserver {
       if (attempt >= 4 && attempt % 4 == 0 && _canRunController(session)) {
         await _probeAdvertisementsIfDue();
       }
-      final delaySeconds = math.min(15, 1 << math.min(attempt - 1, 4));
+      final delaySeconds = reconnectDelaySeconds(
+        attempt,
+        baseSeconds: 1,
+        maxShift: 4,
+      );
       await Future<void>.delayed(Duration(seconds: delaySeconds));
     }
     if (_isCurrentController(session) && _controllerPhase != LinkPhase.error) {
