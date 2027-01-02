@@ -45,6 +45,25 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
+    /**
+     * Read-only identity for the diagnostic-log device label. The Android ID
+     * is app-scoped on Android 8+ and is only sent (last 6 chars + model) to
+     * the user's own N1, never to a third party and never into the BLE log.
+     */
+    private fun deviceIdentity(): Map<String, Any> {
+        val androidId = try {
+            Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        return mapOf(
+            "androidId" to androidId,
+            "model" to Build.MODEL,
+            "manufacturer" to Build.MANUFACTURER,
+            "sdkInt" to Build.VERSION.SDK_INT,
+        )
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
@@ -55,6 +74,7 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "documentsPath" -> result.success(documentsDirectory())
                 "launchArguments" -> result.success(launchArguments())
+                "deviceIdentity" -> result.success(deviceIdentity())
                 else -> result.notImplemented()
             }
         }

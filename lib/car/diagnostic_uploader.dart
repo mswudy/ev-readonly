@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -7,6 +8,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../diagnostics/test_log.dart';
+import '../ui/launch_diagnostics.dart';
 
 /// Diagnostic-log upload defaults. The endpoint is not a secret; the bearer
 /// token is injected at build time (`--dart-define=EV_LOG_TOKEN=...` or
@@ -20,6 +22,7 @@ const String kDiagnosticUploadToken = String.fromEnvironment(
   defaultValue: '',
 );
 const String kDiagnosticUploadDevice = 'android-car';
+const String kDiagnosticUploadDeviceCodeKey = 'ev_diag_device_code';
 const String kDiagnosticUploadEnabledKey = 'ev_diag_upload_enabled';
 
 /// Uploads the local BLE test diary to the user's N1 over HTTPS.
@@ -31,6 +34,7 @@ class DiagnosticUploader extends ChangeNotifier {
   DiagnosticUploader({
     String? endpoint,
     String? token,
+    String? deviceCode,
     this.client,
     // 60 s instead of 20 s: less mobile-data radio activity while the weak BLE
     // links are active, and the local diary buffer holds ~10 minutes anyway.
@@ -38,12 +42,14 @@ class DiagnosticUploader extends ChangeNotifier {
     this.initialDelay = const Duration(seconds: 4),
   }) : endpoint = (endpoint ?? kDiagnosticUploadEndpoint).trim(),
        token = (token ?? kDiagnosticUploadToken).trim(),
+       _deviceCodeOverride = deviceCode,
        assert(interval > Duration.zero) {
     _status = configured ? '待上传' : '未配置上传地址或令牌';
   }
 
   final String endpoint;
   final String token;
+  final String? _deviceCodeOverride;
   final Duration interval;
   final Duration initialDelay;
   final http.Client? client;
@@ -58,6 +64,7 @@ class DiagnosticUploader extends ChangeNotifier {
   DateTime? _lastUploadAt;
   String _lastUploadedText = '';
   String _appVersion = '';
+  String _deviceCode = '';
 
   bool get configured => endpoint.isNotEmpty && token.isNotEmpty;
   bool get enabled => configured && _enabled;
@@ -66,12 +73,90 @@ class DiagnosticUploader extends ChangeNotifier {
   DateTime? get lastUploadAt => _lastUploadAt;
   String get uploadUrl =>
       endpoint.endsWith('/') ? '${endpoint}upload' : '$endpoint/upload';
+  String get deviceCode => _deviceCode;
+
+  /// Per-device label uploaded as `device`, so several test phones do not
+  /// overwrite each other's logs on N1. It is shown in Settings for reference.
+  String get deviceLabel => _deviceCode.isEmpty
+      ? kDiagnosticUploadDevice
+      : '$kDiagnosticUploadDevice-$_deviceCode';
+
+  static const String _deviceCodeAlphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  static final RegExp _deviceCodePattern = RegExp(
+    r'^[A-Za-z0-9][A-Za-z0-9_-]{3,32}$',
+  );
+
+  Future<void> _ensureDeviceCode() async {
+    if (_deviceCode.isNotEmpty) return;
+    final override = _deviceCodeOverride?.trim();
+    if (override != null && override.isNotEmpty) {
+      _deviceCode = override;
+      return;
+    }
+    // Prefer the phone's own identity so the label is readable and stable
+    // across reinstalls: model + last 6 chars of the app-scoped Android ID.
+    try {
+      final identity = await diagnosticsChannel
+          .invokeMapMethod<String, dynamic>('deviceIdentity');
+      final androidId = (identity?['androidId'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final model = _deviceModelSlug((identity?['model'] ?? '').toString());
+      if (androidId.isNotEmpty) {
+        final suffix = androidId.length > 6
+            ? androidId.substring(androidId.length - 6)
+            : androidId;
+        _deviceCode = model.isEmpty ? suffix : '$model-$suffix';
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(kDiagnosticUploadDeviceCodeKey, _deviceCode);
+        } catch (_) {
+          // The label still works for this run without storage.
+        }
+        return;
+      }
+    } catch (_) {
+      // No native identity (widget tests / another platform): fall back.
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved =
+          prefs.getString(kDiagnosticUploadDeviceCodeKey)?.trim() ?? '';
+      if (_deviceCodePattern.hasMatch(saved)) {
+        _deviceCode = saved;
+      } else {
+        _deviceCode = _generateDeviceCode();
+        await prefs.setString(kDiagnosticUploadDeviceCodeKey, _deviceCode);
+      }
+    } catch (_) {
+      // Storage unavailable: still upload under a stable-in-this-run code.
+      _deviceCode = _generateDeviceCode();
+    }
+  }
+
+  static String _deviceModelSlug(String raw) {
+    final slug = raw
+        .trim()
+        .replaceAll(RegExp(r'[^A-Za-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    return slug.length > 18 ? slug.substring(0, 18) : slug;
+  }
+
+  static String _generateDeviceCode() {
+    final random = Random.secure();
+    return List<String>.generate(
+      4,
+      (_) => _deviceCodeAlphabet[random.nextInt(_deviceCodeAlphabet.length)],
+    ).join();
+  }
 
   /// Loads the persisted auto-upload preference, app version and starts the
   /// periodic timers. Safe to call once; no timers run when unconfigured.
   Future<void> start() async {
     if (_started || _disposed) return;
     _started = true;
+    await _ensureDeviceCode();
     try {
       final prefs = await SharedPreferences.getInstance();
       _enabled = prefs.getBool(kDiagnosticUploadEnabledKey) ?? true;
@@ -146,6 +231,7 @@ class DiagnosticUploader extends ChangeNotifier {
       return false;
     }
     if (_disposed || _uploading) return false;
+    await _ensureDeviceCode();
     final text = TestLog.instance.allText;
     if (text.isEmpty) {
       _status = '暂无日志可上传';
@@ -159,7 +245,7 @@ class DiagnosticUploader extends ChangeNotifier {
     try {
       final httpClient = client ?? (_runtimeClient ??= http.Client());
       final payload = <String, Object>{
-        'device': kDiagnosticUploadDevice,
+        'device': deviceLabel,
         'appVersion': _appVersion,
         'capturedAt': DateTime.now().toUtc().toIso8601String(),
         'log': text,

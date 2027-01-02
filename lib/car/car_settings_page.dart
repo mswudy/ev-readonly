@@ -223,6 +223,25 @@ class CarSettingsPage extends StatelessWidget {
                     subtitle: diagnosticUploader.status,
                     onTap: () => diagnosticUploader.uploadNow(force: true),
                   ),
+                  Divider(height: 1, color: theme.colorScheme.outlineVariant),
+                  SettingsNavRow(
+                    icon: Icons.tag_rounded,
+                    title: '本机设备码',
+                    subtitle:
+                        '${diagnosticUploader.deviceLabel} · 日志按此区分（点击复制）',
+                    onTap: () async {
+                      await Clipboard.setData(
+                        ClipboardData(text: diagnosticUploader.deviceLabel),
+                      );
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('已复制设备码'),
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    },
+                  ),
                 ],
               ),
             ),

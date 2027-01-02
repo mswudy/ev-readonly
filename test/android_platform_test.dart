@@ -90,6 +90,9 @@ void main() {
       expect(activity, contains('"evreadonly/diagnostics"'));
       expect(activity, contains('"documentsPath"'));
       expect(activity, contains('"launchArguments"'));
+      expect(activity, contains('"deviceIdentity"'));
+      expect(activity, contains('Settings.Secure.ANDROID_ID'));
+      expect(activity, contains('"model" to Build.MODEL'));
       expect(activity, contains('getExternalFilesDir'));
       expect(activity, contains('"evStartTab"'));
       expect(activity, contains('"evSettingsPage"'));

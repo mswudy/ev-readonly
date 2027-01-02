@@ -1,8 +1,10 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:evreadonly/car/diagnostic_uploader.dart';
 import 'package:evreadonly/diagnostics/test_log.dart';
@@ -11,6 +13,9 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'ev_diag_device_code': 'k7m2',
+    });
     await TestLog.instance.clear();
   });
 
@@ -54,7 +59,8 @@ void main() {
         contains('application/json'),
       );
       final body = jsonDecode(captured.single.body) as Map<String, dynamic>;
-      expect(body['device'], 'android-car');
+      expect(body['device'], 'android-car-k7m2');
+      expect(uploader.deviceLabel, 'android-car-k7m2');
       expect(body['log'], contains('connect failed: test line'));
       expect(uploader.status, startsWith('已上传'));
       expect(uploader.lastUploadAt, isNotNull);
@@ -90,6 +96,73 @@ void main() {
     expect(calls, 0);
     expect(uploader.status, contains('未配置'));
   });
+
+  test(
+    'a per-install device code is generated, persisted and reused',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      TestLog.instance.add('ble', 'a local line');
+      final client = MockClient(
+        (request) async => http.Response('{"ok":true}', 200),
+      );
+      final first = DiagnosticUploader(
+        endpoint: 'https://pc.tajiaozaizai.top/evlogs',
+        token: 't',
+        client: client,
+      );
+      addTearDown(first.dispose);
+      expect(await first.uploadNow(force: true), isTrue);
+      expect(first.deviceCode, matches(RegExp(r'^[a-z0-9]{4}$')));
+      expect(first.deviceLabel, 'android-car-${first.deviceCode}');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('ev_diag_device_code'), first.deviceCode);
+
+      final second = DiagnosticUploader(
+        endpoint: 'https://pc.tajiaozaizai.top/evlogs',
+        token: 't',
+        client: client,
+      );
+      addTearDown(second.dispose);
+      expect(await second.uploadNow(force: true), isTrue);
+      expect(second.deviceCode, first.deviceCode);
+      expect(second.deviceLabel, first.deviceLabel);
+    },
+  );
+
+  test(
+    'uses the phone model and Android ID suffix as the device label',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      const channel = MethodChannel('evreadonly/diagnostics');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'deviceIdentity') {
+          return <String, Object>{
+            'androidId': 'abcdef1234567890',
+            'model': 'M2010J19SG',
+            'manufacturer': 'Xiaomi',
+            'sdkInt': 34,
+          };
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      TestLog.instance.add('ble', 'a local line');
+      final uploader = DiagnosticUploader(
+        endpoint: 'https://pc.tajiaozaizai.top/evlogs',
+        token: 't',
+        client: MockClient(
+          (request) async => http.Response('{"ok":true}', 200),
+        ),
+      );
+      addTearDown(uploader.dispose);
+      expect(await uploader.uploadNow(force: true), isTrue);
+      expect(uploader.deviceLabel, 'android-car-M2010J19SG-567890');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('ev_diag_device_code'), 'M2010J19SG-567890');
+    },
+  );
 
   test(
     'failed upload reports HTTP status and does not record success',
