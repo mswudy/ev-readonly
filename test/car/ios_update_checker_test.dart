@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'package:evreadonly/car/ios_update_checker.dart';
+import 'package:evreadonly/diagnostics/test_log.dart';
 
 const String _endpoint = 'https://pc.tajiaozaizai.top/evlogs';
 const String _downloadUrl =
@@ -46,6 +47,10 @@ IosUpdateChecker _checker(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() async {
+    await TestLog.instance.clear();
+  });
 
   group('IosUpdateInfo.tryParse', () {
     test('accepts the published metadata shape', () {
@@ -108,6 +113,9 @@ void main() {
       expect(checker.status, '发现新版本 0.9.2+37');
       expect(checker.info!.notes, '新增 iOS 应用内检查更新');
       expect(checker.info!.downloadUrl, _downloadUrl);
+      expect(TestLog.instance.allText, contains('检查更新：发现新版本 0.9.2+37'));
+      expect(TestLog.instance.allText, isNot(contains('test-secret-token')));
+      expect(TestLog.instance.allText, isNot(contains(_downloadUrl)));
       // Checking only reads metadata; the app never downloads the IPA itself.
       expect(captured, hasLength(1));
     });
@@ -124,6 +132,7 @@ void main() {
         expect(checker.phase, IosUpdatePhase.upToDate, reason: '$serverCode');
         expect(checker.hasUpdate, isFalse);
         expect(checker.status, '已是最新版本（0.9.1+36）');
+        expect(TestLog.instance.allText, contains('检查更新：已是最新版本（0.9.1+36）'));
       }
     });
 
@@ -187,6 +196,7 @@ void main() {
       expect(checker.phase, IosUpdatePhase.error);
       expect(checker.status, '检查更新失败：超时');
       expect(checker.hasUpdate, isFalse);
+      expect(TestLog.instance.allText, contains('检查更新失败：超时'));
     });
 
     test('an unconfigured build never touches the network', () async {

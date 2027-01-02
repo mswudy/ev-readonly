@@ -114,6 +114,7 @@ void main() {
     expect(captured, hasLength(1));
     expect(find.text('发现新版本 0.9.2+37'), findsOneWidget);
     expect(find.text('新增 iOS 应用内检查更新与下载链接'), findsOneWidget);
+    expect(TestLog.instance.allText, contains('检查更新：发现新版本 0.9.2+37'));
 
     await tester.scrollUntilVisible(
       find.text('打开下载链接'),

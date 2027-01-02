@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../diagnostics/test_log.dart';
 import 'diagnostic_uploader.dart'
     show kDiagnosticUploadEndpoint, kDiagnosticUploadToken;
 
@@ -162,12 +163,14 @@ class IosUpdateChecker extends ChangeNotifier {
         _info = null;
         _phase = IosUpdatePhase.upToDate;
         _status = '服务器尚未发布 iOS 版本';
+        _log('检查更新：服务器尚未发布 iOS 版本');
         _notify();
         return;
       }
       if (response.statusCode != 200) {
         _phase = IosUpdatePhase.error;
         _status = '检查更新失败：HTTP ${response.statusCode}';
+        _log(_status);
         _notify();
         return;
       }
@@ -177,6 +180,7 @@ class IosUpdateChecker extends ChangeNotifier {
       if (info == null) {
         _phase = IosUpdatePhase.error;
         _status = '检查更新失败：服务器返回的版本信息无效';
+        _log(_status);
         _notify();
         return;
       }
@@ -184,20 +188,31 @@ class IosUpdateChecker extends ChangeNotifier {
       if (info.versionCode > _currentVersionCode) {
         _phase = IosUpdatePhase.available;
         _status = '发现新版本 ${info.label}';
+        _log('检查更新：$_status');
       } else {
         _phase = IosUpdatePhase.upToDate;
         _status = '已是最新版本（$currentVersionLabel）';
+        _log('检查更新：$_status');
       }
       _notify();
     } on TimeoutException {
       _phase = IosUpdatePhase.error;
       _status = '检查更新失败：超时';
+      _log(_status);
       _notify();
     } catch (_) {
       _phase = IosUpdatePhase.error;
       _status = '检查更新失败：网络或服务器不可用';
+      _log(_status);
       _notify();
     }
+  }
+
+  /// Test-diary line for the check result. Never includes the token or the
+  /// download link (the link carries the random download key).
+  void _log(String message) {
+    if (_disposed) return;
+    TestLog.instance.add('update', message);
   }
 
   void _notify() {

@@ -37,7 +37,7 @@
 | iOS 后台探针 | `RideCaptureSpike`（`AppDelegate.swift`）+ `lib/ride/ride_capture_spike.dart`；模式 `timer`（计时器节奏，预期会被挂起）与 `chain`（回调事件链）；原始日志写 `Documents/ride-spike-<mode>.jsonl`；仅由启动参数 `-evRideCaptureSpike timer|chain` 触发（在旧云端版 `HomePage` 中接线），不进 UI/记录。**尚未在真机验证（用户 2027-01-02 确认）。** |
 | iOS 能力现状 | `Info.plist` 的 `UIBackgroundModes` = `fetch` + `bluetooth-central`；`BGTaskSchedulerPermittedIdentifiers` 有 `…zeeho-signin`；**没有** `NSLocationWhenInUseUsageDescription` / `NSLocationAlwaysAndWhenInUseUsageDescription`，也还没有 `location` 后台模式（本次要加）。`NSBluetoothAlwaysUsageDescription` 已有。 |
 | iOS 工程 | Flutter 3.50.4；Xcode 工程 `ios/Runner.xcworkspace`；`IPHONEOS_DEPLOYMENT_TARGET = 15.0`；使用 **Swift Package Manager**（`ios/Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage`，仓库里没有 Podfile）。 |
-| iOS CI | `.github/workflows/ios-unsigned-ipa.yml`：`macos-15-intel`；push `main`/`v*` tag 或手动触发；`flutter analyze` + `flutter test`；`flutter build ios --release --no-codesign`（注入 ZEEHO 云端凭据）；ad-hoc 签名打包 unsigned IPA 并上传 artifact / 挂 Release。**当前没有注入 `EV_LOG_TOKEN`，且仍构建云端入口；需改为车机版入口。** |
+| iOS CI | `.github/workflows/ios-unsigned-ipa.yml`：`macos-15-intel`；push `main`/`feat/ios-car`/`v*` tag 或手动触发；`flutter analyze` + `flutter test`；`flutter build ios --release --no-codesign`（已注入 `EV_LOG_TOKEN`，默认构建车机入口）；ad-hoc 签名打包 unsigned IPA 并上传 artifact / 挂 Release。 |
 | iOS 测试 | `test/` 下是云端版测试（`widget_test.dart`、`cloud/**`、`ride_dashboard_test.dart` 等）；车机版测试位于 `feat/android-port` 的 `test/car/**`、`test/ble/**`、`test/android_platform_test.dart` 等。 |
 | Android 车机版 | `origin/feat/android-port` `e993ce3`（0.9.1+36）；`lib/main.dart` 在 Android 上运行 `CarApp`；`lib/car/**` + `lib/ble` + `lib/protocol` + `lib/ride/ride_keepalive_android.dart` + `lib/diagnostics`；Android 原生壳 `android/**`（见 §5）。 |
 | Android 文档 | 车机版设计/取舍：`docs/superpowers/specs/2027-01-01-aio5-aio6-inspired-dashboard-optimization.md`（在 `feat/android-port`）；Android 构建/真机记录：`docs/android-local-build.md`（在 `feat/android-port`）。`README.md` / `DESIGN.md` 仍描述旧 iOS 云端版，**不要当作车机版规则来源**。 |
@@ -112,7 +112,7 @@ Future<void> main() async {
 | 保留极核云端与首页云端回退 | **iOS 只发纯车机版**（2027-01-02 确认）：无云端登录/页面 |
 | 后台：原生引擎 10 分钟无运动/3 小时上限停止；后台靠原生引擎、回前台 Dart 回放 | **5 分钟无运动自动停**（可用陀螺仪/加速度计辅助），**无最长时长上限**；后台靠原生引擎、回前台 Dart 回放（2027-01-02 确认） |
 | GPS 仅前台/可选（旧车机版未定后台） | **锁屏/后台记录期间也记录 GPS**（本机保存，不上传坐标；2027-01-02 确认）；iOS 需 Always + location 后台模式 |
-| 应用内更新（无，iOS） | Android 有 N1 自更新 APK；iOS **不做**，隐藏更新入口（见 §3.7） |
+| 应用内更新（iOS 检查 + 外部下载） | Android 有 N1 自更新 APK（应用内下载安装）；iOS 做应用内联网检查与提示，打开浏览器下载链接后手动用 iloader / SideStore 导入（见 `docs/ios-car-update.md`） |
 
 > 旧设计文档的**原生后台架构**（§5 pre-arm / 事件链 / 原始日志 / 回放 / FBP 门控 / Keychain / 状态恢复）仍然有效，是 iOS 后台的实现蓝本；**停止条件、GPS、UI、记录模型以本文件和当前 Android 代码为准**。
 
@@ -145,7 +145,7 @@ Android 布局/内容以 `docs/superpowers/specs/2027-01-01-aio5-aio6-inspired-d
 - **电机**：挡位、转速、换算车速、母线电压/电流、控制器功率、**相电流（推断）**（`phaseCurrentAmps`；不与油门开度挂钩）、控制器/电机温度、故障码文本。
 - **行程**：本次卡（里程/时长/均速/最高/能耗/电耗，重置本次）；今日卡（同字段，重置今日）；预计续航卡片（来源）；GPS 卡片；骑行记录卡（历史/清空）；说明文字（见 §6.7 的平台化文案）。
 - **横屏**：45/55 分栏 + 左侧 rail（骑行/设置），页面胶囊仍放顶部；竖屏底部 tab 骑行/设置；IndexedStack 保证旋转不重建连接（Flutter 布局切换处理）。
-- **设置**：`AppScreenTitle('设置', '离线车机 · 只读数据')`；分组：车辆连接（蓝牙设备、车速校准）/ 诊断与关于（测试记录、关于与只读声明）/ 辅助与后台（后台记录、GPS 辅助）/ 诊断日志上传（自动上传、立即上传）/ 应用更新（**iOS 隐藏**）。蓝牙设备子页用共享 `BluetoothSettingsPage`；iOS 的 `storageLabel` 用「钥匙串」/「本机安全存储」。
+- **设置**：`AppScreenTitle('设置', '离线车机 · 只读数据')`；分组：车辆连接（蓝牙设备、车速校准）/ 诊断与关于（测试记录、关于与只读声明）/ 辅助与后台（后台记录、GPS 辅助）/ 诊断日志上传（自动上传、立即上传）/ 应用更新（Android 应用内下载安装；iOS 为检查更新 + 打开/复制浏览器下载链接）。蓝牙设备子页用共享 `BluetoothSettingsPage`；iOS 的 `storageLabel` 用「钥匙串」/「本机安全存储」。
 - **关于与只读声明**：`CarAboutPage`（只读与隐私、本地存储、纯车机模式）；纯本地、不登录、数据只来自蓝牙；测试记录只在本机，开启上传才会发到用户自己的 N1；GPS 样本只在本机保存/不上传（按 §0.1-4）。
 - **安全区/设备差异**：iOS 有刘海/灵动岛和底部 Home 指示条，使用 `SafeArea`（现有 Material 页面已有）；竖屏 390×844、430×932、横屏、1.3× 字号都要测；深色/浅色都保持现有色板（`lib/ui/app_theme.dart`）。Material 组件在 iOS 上可用；若要做 iOS 原生视觉是额外任务，不在本次对齐范围。
 
@@ -201,7 +201,7 @@ Android 布局/内容以 `docs/superpowers/specs/2027-01-01-aio5-aio6-inspired-d
 
 - **测试记录**：`TestLog.instance`（`[yyyy-MM-dd HH:mm:ss.SSS] [category] message`，最多 1200 行；`TestLogPage` 复制/清空；文件 `ev-readonly-test-log.txt`，通过 `evreadonly/diagnostics` 的 `documentsPath` 写 Documents）。iOS 的 AppDelegate 已有该通道；车机版沿用。当前实际分类：`session/lifecycle/ui/gps/update/ble/bms/controller/scan/select/trip`（`[alarm]` 是设计里的后续项，当前未单独记录）。**后台 GPS 样本不要写进 TestLog**（避免坐标进日志/上传）。
 - **诊断上传**（`lib/car/diagnostic_uploader.dart`，可选）：`http` POST 到 `https://pc.tajiaozaizai.top/evlogs/upload`（默认 `kDiagnosticUploadEndpoint`，可 `--dart-define=EV_LOG_ENDPOINT=...`）；`Authorization: Bearer <EV_LOG_TOKEN>`；JSON `{device, appVersion, capturedAt, log}`；响应 `{"ok":true}` 才算成功；默认自动上传开（`ev_diag_upload_enabled`），每 60 秒检查一次、内容变化才传；手动“立即上传” force；未配置 token/endpoint 时 UI 显示未配置（不崩）。**当前 device 常量硬编码为 `android-car`，iOS 要改成 `ios-car`**（或按平台/配置注入；N1 的查询/历史按 device 区分，需与 N1 侧确认）。iOS 上 60 秒 Timer 在后台/挂起时不保证运行，只在前台/被唤醒时上传；不要承诺后台持续上传。上传内容只有测试记录，**不含 GPS 坐标/账号/token**。
-- **Token**：绝不写入仓库/日志。Android CI 用 GitHub secret `EV_LOG_TOKEN`（`.github/workflows/android-apk.yml`）；iOS 工作流目前**没有**注入，需增加（见 §6.6）。本机开发可用 `--dart-define=EV_LOG_TOKEN=...` 或 `--dart-define-from-file`；token 在开发机的 `C:\dev\android-keys\evlogs-token.txt`（**不要把内容贴到日志/文档/提交**）。默认 endpoint 不是秘密，但不要公开 APK/token。
+- **Token**：绝不写入仓库/日志。Android CI 用 GitHub secret `EV_LOG_TOKEN`（`.github/workflows/android-apk.yml`）；iOS 工作流已注入同一 secret（见 §6.6）。本机开发可用 `--dart-define=EV_LOG_TOKEN=...` 或 `--dart-define-from-file`；token 在开发机的 `C:\dev\android-keys\evlogs-token.txt`（**不要把内容贴到日志/文档/提交**）。默认 endpoint 不是秘密，但不要公开 APK/token。
 - **关于页/设置文案**：iOS 用“钥匙串”措辞（`BluetoothSettingsPage(storageLabel: '钥匙串')`），Android 用“安全存储”；其余纯本地声明复用；GPS 文案需说明“仅本机、不上传；开启后台记录时锁屏也会记录 GPS 样本”。
 - **N1 与 Android 的关系**：`/evlogs/app/latest`、`/evlogs/app/download` 是 Android APK 自更新；iOS 不使用；iOS 分发见 §3.7/§6.6。
 
@@ -266,7 +266,7 @@ Android 布局/内容以 `docs/superpowers/specs/2027-01-01-aio5-aio6-inspired-d
 1. **`lib/main.dart`**：iOS 默认改为 `CarApp`；不再初始化云端/签到 BGTask；车机构建见 §1.3。可保留旧 `EvReadonlyApp` 代码供历史/参考。
 2. **`lib/car/car_home_page.dart`**：
    - `_syncKeepAliveFromBle` / `_runKeepAliveSync` / `_verifyKeepAliveOnResume` / `dispose` 的 `RideKeepAlive`：仅在 Android 调用；iOS 改为调用 iOS 采集桥（§6.2），不要再调用 `evreadonly/ride_keepalive`（会返回 false 并写“后台记录服务：启动失败”日志）。
-   - `AppUpdater _appUpdater`：iOS 不创建/不自动检查/不弹 SnackBar（`_onUpdaterChanged` 等）；`CarSettingsPage` 隐藏应用更新分组。
+    - `AppUpdater _appUpdater`：iOS 不启动/不自动检查/不弹 SnackBar（`_onUpdaterChanged` 等），也不显示其 Android 更新 UI；iOS 改用 `IosUpdateChecker`（只读 N1 元数据，显示检查更新与浏览器下载链接，不下载/不安装，见 `docs/ios-car-update.md`）。
    - `_wasBackgrounded` 的更新检查逻辑：iOS 可保留，但更新器已禁用。
 3. **`lib/ble/ev_ble_controller.dart`**：
    - `_onBackground` 的“后台记录保持连接”分支**仅 Android**；iOS 后台必须释放 FBP 并让原生引擎接管（旧设计 §5.2/§5.3 的 pre-arm、`captureActive` 门控、自动连接在非前台跳过）。不要指望 Dart Timer 在 iOS 后台运行。
@@ -322,11 +322,11 @@ Android 布局/内容以 `docs/superpowers/specs/2027-01-01-aio5-aio6-inspired-d
 ### 6.5 诊断上传（iOS）
 
 - `DiagnosticUploader` 复用；`device` 改为 `ios-car`（或可配置）；`EV_LOG_TOKEN` 通过构建参数/CI secret 注入；endpoint 默认 `https://pc.tajiaozaizai.top/evlogs`（HTTPS 可用）；iOS 前台自动上传/手动上传；后台 Timer 不保证；不要显示 token；N1 的 `/evlogs/latest?device=ios-car` 可用于远程看日志（需与 N1 侧确认 device 标签）；**上传的只有测试记录，不含 GPS 坐标**。
-- Android CI `.github/workflows/android-apk.yml` 已使用 `EV_LOG_TOKEN`；iOS workflow 需要加同名 secret/参数（见 §6.6）。本机 token 文件在开发机的 `C:\dev\android-keys\evlogs-token.txt`，**不要提交/打印**。
+- Android CI `.github/workflows/android-apk.yml` 已使用 `EV_LOG_TOKEN`；iOS workflow 已使用同一 secret（见 §6.6）。本机 token 文件在开发机的 `C:\dev\android-keys\evlogs-token.txt`，**不要提交/打印**。
 
 ### 6.6 CI / 构建 / 分发
 
-- 现有 `.github/workflows/ios-unsigned-ipa.yml`：`macos-15-intel`、Flutter 3.50.4、`flutter analyze` + `flutter test`、`flutter build ios --release --no-codesign --dart-define=ZEEHO_* ...`、ad-hoc 签名 → unsigned IPA artifact / Release。**只触发 `main` 推送和 `v*` tag，当前不注入 `EV_LOG_TOKEN`，不构建车机入口。**
+- 现有 `.github/workflows/ios-unsigned-ipa.yml`：`macos-15-intel`、Flutter 3.50.4、`flutter analyze` + `flutter test`、`flutter build ios --release --no-codesign --dart-define=EV_LOG_TOKEN=...`、ad-hoc 签名 → unsigned IPA artifact / Release。触发 `main`、`feat/ios-car` 推送、`v*` tag 或手动；入口为车机版（`CarApp`）。
 - iOS 车机版（只发纯车机版）：
   - 入口默认改为 `CarApp`（§1.3）；iOS 工作流改为构建车机入口（可去掉 ZEEHO 云端凭据注入；保留/删除 ZEEHO 定义都行，但不再走云端页面）；加 `--dart-define=EV_LOG_TOKEN="${{ secrets.EV_LOG_TOKEN }}"`；
   - 触发分支加上 `feat/ios-car`（或手动）；`flutter test` 继续跑全量；
@@ -344,7 +344,7 @@ Android 布局/内容以 `docs/superpowers/specs/2027-01-01-aio5-aio6-inspired-d
 | 行程页说明：“开启后台记录：锁屏/切后台会继续记录（建议允许通知，以便看到‘骑行记录中’）；断连超过 5 秒的时段不计。” | “开启后台记录：锁屏/切后台会继续记录（系统蓝牙后台；停车 5 分钟无运动自动停）；断连超过 5 秒的时段不计。” + GPS 开启时“锁屏也记录 GPS（仅本机、不上传）” |
 | 蓝牙设备页 `storageLabel: '安全存储'` | `'钥匙串'`（或“本机安全存储”） |
 | 设置底部：“车机模式不登录极核账号…更新只从你的 N1 下载并校验签名。” | 去掉“更新只从 N1 下载并校验签名”（iOS 无应用内更新；保持“纯本地、只读、测试记录只在本机/开启上传才到你的 N1”） |
-| 应用更新分组 | iOS 隐藏；保留版本信息 |
+| 应用更新分组 | iOS 显示"检查更新"、版本、更新说明与"打开下载链接/复制下载链接"；不提供应用内安装；版本信息保留（设置行与关于页） |
 | GPS 说明（当前“仅本机使用，不上传”） | 保留 + 说明“开启后台记录时锁屏也记录 GPS（仅本机、不上传）；需要定位权限（始终允许）”；拒绝后的降级提示 |
 | 关于/只读声明 | 复用，但把“安全存储”换成 iOS 习惯措辞（钥匙串）；不要出现“iOS 不允许…”之类旧云端版文案 |
 | 日志/GPS 相关 | 不出现“通知栏/后台服务/前台服务”字样；后台记录用“系统蓝牙后台”表述；后台 GPS 样本不进日志/不上传 |
@@ -399,8 +399,8 @@ Android 布局/内容以 `docs/superpowers/specs/2027-01-01-aio5-aio6-inspired-d
 - [ ] 后台记录：默认开；锁屏 10–15 分钟原生采集有帧；回前台/重启回放正确；**5 分钟无运动自动停（陀螺仪/加速度计可辅助）、无最长时长上限、停后回前台恢复**；关闭开关/手动断开/自动连接关闭时不采集；缺口不补零；“任务被系统杀掉”行为如实（不承诺强杀后继续）。
 - [ ] 后台 GPS：开 GPS + 后台记录时锁屏仍记录并本地保存；关 GPS/关后台记录时后台不定位；Always 权限流程/拒绝降级提示；样本不上传、不进 TestLog；前台 GPS 正常（轮周建议等）。
 - [ ] 诊断：测试记录落盘/复制/清空；上传（有 token）到 N1、`ios-car` 设备标签；无 token 未配置；日志无 token/密码/经纬度。
-- [ ] 应用更新：iOS 隐藏/不可用；不访问 `/app/latest`/`/app/download`；不尝试安装 APK。
-- [ ] 分发：iOS 车机 workflow 构建 unsigned IPA（或约定的 TestFlight）；版本按用户决定；CI 注入 `EV_LOG_TOKEN`（如需要）。
+- [ ] 应用更新：iOS 只读 N1 的 `/app/ios/latest`（bearer token）；有新版时打开/复制浏览器下载链接（带随机 key 的 HTTPS IPA 链接）；不下载/不安装 IPA、不访问 `/app/latest`/`/app/download`、不尝试安装 APK；见 `docs/ios-car-update.md`。
+- [ ] 分发：iOS 车机 workflow 构建 unsigned IPA（或约定的 TestFlight）；版本按用户决定；CI 注入 `EV_LOG_TOKEN`（已注入）。
 - [ ] 文档：iOS 车机版构建/权限/后台限制（探针、5 分钟停止、无上限、回前台恢复）/GPS（后台本地记录）/日志/N1 说明；README/DESIGN 的旧云端文案不被误用到车机版（或明确区分）。
 
 ---
@@ -410,7 +410,7 @@ Android 布局/内容以 `docs/superpowers/specs/2027-01-01-aio5-aio6-inspired-d
 **仍需你确认（不阻塞 iOS 开工）**
 1. **版本/分发**：iOS 车机版版本号（分支当前 0.9.1+36，`main` 0.9.1+25）；SideStore unsigned IPA 还是 TestFlight（是否用 Apple 开发者账号）。bundle id 沿用现有（已定）。
 2. **N1**：是否允许新增 `device=ios-car` 标签；`EV_LOG_TOKEN` 是否已有/需要新建 GitHub secret；iOS CI 是否用同一 N1。
-3. **应用内更新**：iOS 不能自装；建议隐藏“应用更新”分组（文档按隐藏写）。如需要“有新版提示”，只能跳转下载页。
+3. **应用内更新**：已按 2027-01-02 的选择实现为“App 内检查 + 浏览器下载链接”（不自动安装；见 `docs/ios-car-update.md`）。
 4. **GPS 轨迹 UI/存储范围**：当前按“后台也记录 GPS 并本地保存样本 + GPS 卡片显示最新值”实现；是否要在行程/记录页新增轨迹地图/导出/历史（本轮先不做，后续需求）。
 5. **后台自动停后的恢复**：文档按“5 分钟无运动自动停；回到前台再开始”写。如果你要“锁屏中停后又动自动恢复”，需额外常驻唤醒源，请明确，否则按本文实现。
 6. **TPMS**：还没到；保留占位/不显示假数据；等品牌/型号/协议（两端同一数据源）。
